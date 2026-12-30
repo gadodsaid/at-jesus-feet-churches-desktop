@@ -10,7 +10,7 @@ function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=6; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=8; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
 const APP_UPDATE_PENDING_KEY='at-jesus-feet-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -278,7 +278,7 @@ function nowISO(){return new Date().toISOString()}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,10)}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function defaultServices(){return DEFAULT_SERVICES.map((name,i)=>({id:'svc-'+i,name:name,_u:null}))}
-function seed(){return {pastor:null,members:[],services:defaultServices(),deletedServices:[],settings:{churchName:'',country:'',city:'',roleServices:{},_u:null},schedule:{month:currentMonth(),months:{},_u:null},notifications:[],gallery:[],deletedGallery:[],deletedMembers:[],deletedNotifs:[],deletedReplies:[],session:null,_rev:0}}
+function seed(){return {pastor:null,members:[],services:defaultServices(),deletedServices:[],settings:{churchName:'',country:'',city:'',roleServices:{},_u:null},schedule:{month:currentMonth(),months:{},_u:null},notifications:[],gallery:[],deletedGallery:[],deletedMembers:[],deletedNotifs:[],deletedReplies:[],pushRequests:[],deletedPushRequests:[],session:null,_rev:0}}
 function servicesList(){return (db.services||[]).map(x=>x.name)}
 function churchName(){return (db.settings&&db.settings.churchName)||(linkChurch&&linkChurch.churchName)||(churchCtx&&churchCtx.churchName)||'تنظيم خدمة الكنائس'}
 function churchPlace(){const st=(db.settings&&db.settings.churchName)?db.settings:(linkChurch||churchCtx||{});return [st.city,st.country].filter(Boolean).join('، ')}
@@ -312,6 +312,9 @@ function normalize(d){
  if(!Array.isArray(out.deletedMembers))out.deletedMembers=[];
  if(!Array.isArray(out.deletedNotifs))out.deletedNotifs=[];
  if(!Array.isArray(out.deletedReplies))out.deletedReplies=[];
+ if(!Array.isArray(out.pushRequests))out.pushRequests=[];
+ out.pushRequests=trimPushRequests(out.pushRequests.filter(x=>x&&x.id&&x.text).map(x=>Object.assign({kind:'member-reply',sourceId:null,notificationId:null,fromMemberId:null,fromName:'',dutyMonth:null,dutyDate:null,dutyRole:null,at:null,_u:null,status:'pending',claimedBy:null,claimedAt:null,attempts:0,nextAttemptAt:null,lastError:null,sentAt:null,recipients:null,sentVia:null},x,{text:String(x.text).slice(0,300),status:x.status==='sent'?'sent':'pending'})));
+ if(!Array.isArray(out.deletedPushRequests))out.deletedPushRequests=[];
  if(!out.schedule||typeof out.schedule!=='object')out.schedule=base.schedule;
  if(!validMonth(out.schedule.month))out.schedule.month=currentMonth();
  if(!out.schedule.months||typeof out.schedule.months!=='object')out.schedule.months={};
@@ -602,18 +605,35 @@ function pendingPushForHere(){
  return getPendingPush().filter(x=>!x.contextId||x.contextId===pendingPushContextId());
 }
 let pendingPushRetrying=false;
+function trimPushRequests(list){
+ const out=(list||[]).slice().sort((a,b)=>new Date(a.at||0)-new Date(b.at||0));
+ while(out.length>100){
+  const sentIdx=out.findIndex(x=>x.status==='sent');
+  out.splice(sentIdx>=0?sentIdx:0,1); // نحذف الأقدم المُرسل أولًا، والمنتظر آخر ما يُحذف
+ }
+ return out;
+}
+function pendingSyncedPushCount(){
+ return (db.pushRequests||[]).filter(x=>x&&x.status!=='sent').length;
+}
+function pendingPushCount(){return pendingSyncedPushCount()+pendingPushForHere().length}
 async function retryPendingPush(showToast){
+ // قائمة الانتظار المحلية القديمة (بناء 7 وما قبله): ما يقابل إشعارًا موجودًا
+ // يتحول إلى طلب متزامن يرسله الوسيط الخادمي، والباقي لا يُرسل إلا بمفتاح
+ // احتياطي محفوظ أصلًا على هذا الجهاز إن وُجد، ويبقى منتظرًا بلا مطالبة بلصق.
  if(pendingPushRetrying||!isPastor())return {sent:0,kept:pendingPushForHere().length};
  const pending=pendingPushForHere();
  if(!pending.length)return {sent:0,kept:0};
- if(pushKeyStatus()!=='ready'){
-  if(showToast)toast('لا مفتاح إرسال صالح محفوظ بعد، فبقي '+pending.length+' إشعارًا بانتظار الحفظ.','warn');
-  return {sent:0,kept:pending.length};
- }
  pendingPushRetrying=true;
- let sent=0,kept=0,lastText='';
+ let sent=0,kept=0,lastText='',migrated=false;
  try{
   for(const item of pending){
+   const notif=(db.notifications||[]).find(n=>n&&n.id===item.id);
+   if(notif){
+    queuePushRequest('pastor-notification',{sourceId:notif.id,notificationId:notif.id,text:notif.text});
+    removePendingPush(item.id);migrated=true;continue;
+   }
+   if(pushKeyStatus()!=='ready'){kept++;continue}
    const res=await sendPushNotification(item.target,item.text,item.personCode||null);
    if(res.ok){
     removePendingPush(item.id);sent++;
@@ -622,60 +642,291 @@ async function retryPendingPush(showToast){
     kept++;
     lastText='ما زال الإرسال الفوري المؤجل متعذرًا: '+(res.detail||res.reason||'');
    }else{
-    // رفض نهائي من الخدمة أو لا مستلمين: لا نكرر إلى ما لا نهاية، ونُبقي النتيجة ظاهرة
     removePendingPush(item.id);
     lastText='تعذّر الإرسال الفوري المؤجل '+(item.destLabel||'')+': '+(res.detail||res.reason||'')+' الإشعار محفوظ داخل التطبيق.';
    }
   }
+  if(migrated){persist();await save();const synced=await processSyncedPushRequests(true);sent+=synced.sent;kept+=synced.kept;
+   if(synced.sent)lastText='نجح إرسال '+synced.sent+' إشعار فوري منتظر عبر الوسيط الخادمي ✓';}
  }finally{pendingPushRetrying=false}
+ if(kept&&!lastText)lastText='يوجد '+kept+' إشعار فوري قديم منتظر على هذا الجهاز؛ الإرسالات الجديدة تذهب عبر الوسيط الخادمي بلا مفتاح على جهازك.';
  if(lastText)recordPushResult(sent>0&&kept===0,lastText+(kept?' بقي '+kept+' بانتظار إعادة المحاولة.':''));
  if(showToast&&lastText)toast(lastText,sent>0&&kept===0?'ok':'warn');
  return {sent:sent,kept:kept};
 }
-async function deliverPush(notifId,target,text,personCode,destLabel){
- const res=await sendPushNotification(target,text,personCode);
- if(res.ok){
-  removePendingPush(notifId);
-  recordPushResult(true,'نجح الإرسال الفوري '+destLabel+(res.recipients!==null?' (المستلمون: '+res.recipients+')':'')+'.');
- }else{
-  let queued=false;
-  if(['no-key','bad-key','network'].includes(res.reason)){
-   queuePendingPush({id:notifId,target:target,text:text,personCode:personCode||null,destLabel:destLabel});
-   queued=true;
+
+/* ---------- وسيط الإرسال الخادمي لكل الإشعارات الفورية ----------
+   مفتاح OneSignal REST مضبوط مرة واحدة سرًا في Supabase Edge Function
+   at-jesus-feet-reply-push، فلا يلصق أي راعٍ مستقبِل مفتاحًا. كل إرسال
+   (إشعار الراعي العام/لخدمة/الخاص، ردّ الراعي، التجريبي، ردّ العضو،
+   ردّ المناسبة) يُحفظ أولًا طلبًا متزامنًا في قاعدة البيانات، ثم يُطلب من
+   الوسيط إرساله بعد تحققه خادميًا من المصدر والنص والمستلمين في القاعدة.
+   العميل يحاول الوسيط أولًا دائمًا، والمفتاح المحلي إن وُجد احتياطي فقط
+   عند فشل مؤكد من الوسيط، ولا يُطلب لصقه كشرط أبدًا. إن لم يكن الوسيط
+   منشورًا أو مهيأ بعد يبقى الطلب منتظرًا ويُعاد تلقائيًا عند المزامنة
+   والفتح وعودة الاتصال، مع منع التكرار وعدد مستلمين حقيقي. */
+const PUSH_RELAY_FUNCTION='at-jesus-feet-reply-push';
+const PUSH_DEVICE_KEY='at-jesus-feet-push-device-id';
+const PUSH_RELAY_STATE_KEY='at-jesus-feet-churches-relay-state';
+let pushRelayState=null;try{pushRelayState=JSON.parse(localStorage.getItem(PUSH_RELAY_STATE_KEY)||'null')}catch(e){}
+function setPushRelayState(state,detail){
+ pushRelayState={state:state,detail:detail||'',at:nowISO()};
+ try{localStorage.setItem(PUSH_RELAY_STATE_KEY,JSON.stringify(pushRelayState))}catch(e){}
+}
+function pushDeviceId(){
+ try{
+  let v=localStorage.getItem(PUSH_DEVICE_KEY);
+  if(!v){v=uid();localStorage.setItem(PUSH_DEVICE_KEY,v)}
+  return v;
+ }catch(e){return 'device'}
+}
+function pastorPushCodes(){
+ const codes=[];
+ if(db.pastor&&db.pastor.code)codes.push(String(db.pastor.code));
+ (db.members||[]).filter(x=>x.role==='pastor'&&x.code).forEach(x=>codes.push(String(x.code)));
+ return [...new Set(codes)];
+}
+function queuePushRequest(kind,details){
+ if(!Array.isArray(db.pushRequests))db.pushRequests=[];
+ if(kind==='pastor-test'){
+  const pendingTest=db.pushRequests.find(x=>x.kind==='pastor-test'&&x.status!=='sent');
+  if(pendingTest)return pendingTest; // لا تتراكم تجريبيات منتظرة تنطلق دفعة واحدة
+ }
+ const id=kind+'-'+details.sourceId;
+ let req=db.pushRequests.find(x=>x.id===id);
+ if(req&&req.status==='sent')return req;
+ const now=nowISO();
+ req=Object.assign(req||{},{id:id,kind:kind,sourceId:details.sourceId,notificationId:details.notificationId||null,
+  fromMemberId:details.fromMemberId||null,fromName:details.fromName||'',
+  dutyMonth:details.dutyMonth||null,dutyDate:details.dutyDate||null,dutyRole:details.dutyRole||null,
+  text:String(details.text||'').slice(0,300),
+  at:(req&&req.at)||now,_u:now,status:'pending',claimedBy:null,claimedAt:null,attempts:(req&&req.attempts)||0,
+  nextAttemptAt:null,lastError:null,recipients:null,sentVia:null});
+ if(!db.pushRequests.some(x=>x.id===id))db.pushRequests.push(req);
+ db.pushRequests=trimPushRequests(db.pushRequests);
+ return req;
+}
+function pushAppUrl(){
+ try{
+  if(typeof currentChurchLink==='function')return currentChurchLink();
+ }catch(e){}
+ return location.origin+appBasePath();
+}
+async function relayPushRequest(req){
+ if(!req||!ROW_ID)return {ok:false,reason:'no-row',detail:'لا كنيسة مفتوحة بعد.'};
+ try{
+  const r=await fetch(SB_URL+'/functions/v1/'+PUSH_RELAY_FUNCTION,{method:'POST',headers:sbHeaders(),
+   body:JSON.stringify({rowId:ROW_ID,requestId:req.id,appUrl:pushAppUrl()})});
+  const data=await r.json().catch(()=>({}));
+  if(r.ok&&data.ok){
+   setPushRelayState('deployed','');
+   return {ok:true,recipients:(typeof data.recipients==='number'?data.recipients:null),duplicate:!!data.duplicate,via:'relay'};
   }
-  recordPushResult(false,'فشل الإرسال الفوري '+destLabel+': '+(res.detail||res.reason||'')+' حُفظ الإشعار داخل التطبيق.'+(queued?' ووُضع في قائمة الانتظار على هذا الجهاز؛ بعد حفظ مفتاح الإرسال سيُعاد إرساله تلقائيًا.':''));
+  if(data.reason==='unknown-kind'){
+   setPushRelayState('outdated','الوسيط المنشور نسخة قديمة لا تعرف هذا النوع من الإرسال بعد.');
+   return {ok:false,reason:'unknown-kind',notDeployed:true,detail:'الوسيط الخادمي المنشور نسخة قديمة لا تعرف هذا النوع من الإرسال بعد؛ يلزم تحديثه مرة واحدة على الخادم.'};
+  }
+  if(data.reason){
+   const notConfigured=data.reason==='relay-not-configured'||data.reason==='relay-key-missing';
+   setPushRelayState(notConfigured?'not-configured':'deployed',data.detail||'');
+   return {ok:false,reason:data.reason,notDeployed:notConfigured,detail:data.detail||data.error||('HTTP '+r.status)};
+  }
+  if(r.status===404){
+   setPushRelayState('not-deployed','');
+   return {ok:false,reason:'relay-not-deployed',notDeployed:true,detail:'الوسيط الخادمي غير منشور بعد على Supabase (HTTP 404).'};
+  }
+  setPushRelayState('unreachable','HTTP '+r.status);
+  return {ok:false,reason:'http-'+r.status,detail:'ردّ الوسيط الخادمي بـ HTTP '+r.status+'.'};
+ }catch(e){
+  setPushRelayState('unreachable',(e&&e.message)?e.message:String(e));
+  return {ok:false,reason:'network',detail:'تعذّر الوصول إلى الوسيط الخادمي: '+((e&&e.message)?e.message:String(e))};
+ }
+}
+// الاحتياطي بمفتاح الجهاز فقط عند فشل مؤكد أن الوسيط لم يُرسل؛ عند انقطاع
+// الشبكة قد يكون الوسيط أرسل وضاع الرد، فلا نكرر بمفتاح الجهاز.
+function relayFallbackEligible(res){
+ return !!res&&['relay-not-deployed','relay-not-configured','relay-key-missing','unknown-kind','onesignal','no-recipients','db-read','row-not-found','request-not-found'].includes(res.reason);
+}
+function markPushRequestSent(req,recipients,via){
+ const cur=(db.pushRequests||[]).find(x=>x.id===req.id)||req;
+ cur.status='sent';cur.sentAt=nowISO();cur._u=cur.sentAt;cur.claimedBy=null;cur.claimedAt=null;
+ cur.lastError=null;cur.recipients=(typeof recipients==='number'?recipients:null);cur.sentVia=via||null;
+ persist();
+ return cur;
+}
+function notePushRequestFailure(req,detail,reason){
+ const cur=(db.pushRequests||[]).find(x=>x.id===req.id)||req;
+ cur.status='pending';cur.claimedBy=null;cur.claimedAt=null;
+ cur.attempts=(cur.attempts||0)+1;
+ const waitMs=reason==='in-progress'?30000:Math.min(3600000,300000*cur.attempts);
+ cur.nextAttemptAt=new Date(Date.now()+waitMs).toISOString();
+ cur.lastError=detail||reason||'تعذّر الإرسال الفوري.';
+ cur._u=nowISO();persist();
+ return cur;
+}
+async function directPushForRequest(req){
+ // احتياطي جهاز الراعي فقط، بالنص والهدف من بيانات التطبيق المحلية نفسها
+ const notifDest=n=>{
+  const person=n.targetPersonId?(db.members||[]).find(x=>x.id===n.targetPersonId):null;
+  return {target:n.targetPersonId?'شخص محدد':n.target,personCode:person?person.code:null,missing:!!n.targetPersonId&&!person};
+ };
+ if(req.kind==='pastor-notification'||req.kind==='pastor-reply'){
+  const n=(db.notifications||[]).find(x=>x&&x.id===req.notificationId);
+  if(!n)return {ok:false,reason:'no-source',detail:'الإشعار غير موجود على هذا الجهاز بعد.'};
+  let text=n.text;
+  if(req.kind==='pastor-reply'){
+   const reply=(n.replies||[]).find(r=>r&&r.id===req.sourceId);
+   if(!reply)return {ok:false,reason:'no-source',detail:'ردّ الراعي غير موجود على هذا الجهاز بعد.'};
+   text='ردّ الراعي: '+reply.text;
+  }
+  const dest=notifDest(n);
+  if(dest.missing)return {ok:false,reason:'no-source',detail:'الشخص المستهدَف لم يعد مسجّلًا.'};
+  return sendPushNotification(dest.target,text,dest.personCode);
+ }
+ if(req.kind==='pastor-test'){
+  const m=me();
+  if(!m)return {ok:false,reason:'no-source',detail:'لا جلسة راعٍ على هذا الجهاز.'};
+  return sendPushNotification('شخص محدد','إشعار تجريبي من تطبيق عند قدمي يسوع ✓',m.code);
+ }
+ // ردّ العضو والمناسبة: إلى الراعي برقم تعريفه داخل كنيسته
+ let text=req.text;
+ if(req.kind==='member-reply'){
+  const n=(db.notifications||[]).find(x=>x&&x.id===req.notificationId);
+  const reply=n&&(n.replies||[]).find(r=>r&&r.id===req.sourceId);
+  if(reply)text='ردّ '+reply.name+': '+reply.text;
+ }
+ const codes=pastorPushCodes();
+ if(!codes.length)return {ok:false,reason:'no-source',detail:'لا راعٍ مسجّل بعد.'};
+ let recipients=0,lastRes=null;
+ for(const code of codes){
+  lastRes=await sendPushNotification('شخص محدد',text,code);
+  if(lastRes.ok)recipients+=(typeof lastRes.recipients==='number'?lastRes.recipients:1);
+ }
+ if(recipients>0)return {ok:true,recipients:recipients};
+ return lastRes||{ok:false,reason:'no-recipients',detail:'لا مستلم فوري للراعي بعد.'};
+}
+async function attemptPushRequest(req){
+ const relay=await relayPushRequest(req);
+ if(relay.ok){
+  markPushRequestSent(req,relay.recipients,'relay');
+  await save();
+  return relay;
+ }
+ if(relayFallbackEligible(relay)&&isPastor()&&pushKeyStatus()==='ready'){
+  const direct=await directPushForRequest(req);
+  if(direct.ok){
+   markPushRequestSent(req,direct.recipients,'device-key');
+   await save();
+   return {ok:true,recipients:(typeof direct.recipients==='number'?direct.recipients:null),via:'device-key',relayReason:relay.reason};
+  }
+  if(direct.reason!=='no-source'){
+   const detail=(relay.detail||relay.reason)+' والاحتياطي بمفتاح هذا الجهاز فشل أيضًا: '+(direct.detail||direct.reason||'');
+   notePushRequestFailure(req,detail,relay.reason);
+   await save();
+   return {ok:false,reason:direct.reason||relay.reason,detail:detail,pending:true,notDeployed:!!relay.notDeployed};
+  }
+ }
+ notePushRequestFailure(req,relay.detail||relay.reason,relay.reason);
+ await save();
+ return {ok:false,reason:relay.reason,detail:relay.detail,pending:true,notDeployed:!!relay.notDeployed};
+}
+function pushRequestDestLabel(req){
+ if(req.kind==='pastor-test')return 'التجريبي إليك';
+ if(req.kind==='member-reply'||req.kind==='duty-response')return 'إلى الراعي بردّ العضو';
+ const n=(db.notifications||[]).find(x=>x&&x.id===req.notificationId);
+ if(!n)return req.kind==='pastor-reply'?'بردّ الراعي':'للأعضاء';
+ const dest=n.targetPersonId?'للشخص المحدد':n.target==='الكل'?'للكل':'لخدمة «'+n.target+'»';
+ return (req.kind==='pastor-reply'?'بردّ الراعي ':'')+dest;
+}
+async function deliverPushRequest(req,destLabel){
+ // الطلب محفوظ ومتزامن قبل الاستدعاء؛ الوسيط يتحقق منه في قاعدة البيانات
+ const res=await attemptPushRequest(req);
+ const label=destLabel||pushRequestDestLabel(req);
+ if(res.ok){
+  recordPushResult(true,'نجح الإرسال الفوري '+label+(res.via==='device-key'?' بمفتاح هذا الجهاز الاحتياطي':' عبر الوسيط الخادمي')+(res.recipients!==null&&res.recipients!==undefined?' (المستلمون: '+res.recipients+')':'')+(res.duplicate?' — كان مُرسلًا من قبل فلم يُكرَّر':'')+'.');
+ }else{
+  recordPushResult(false,'تعذّر الإرسال الفوري '+label+' الآن: '+(res.detail||res.reason||'')+' حُفظ داخل التطبيق، وطلب الإشعار الفوري منتظر وسيُعاد تلقائيًا عند المزامنة أو عودة الاتصال'+(res.notDeployed?' أو بعد نشر الوسيط الخادمي مرة واحدة على الخادم':'')+'. لا حاجة للصق أي مفتاح على جهازك.');
  }
  return res;
+}
+async function notifyPastorOfMemberAction(req){
+ return attemptPushRequest(req);
+}
+let syncedPushProcessing=false;
+async function processSyncedPushRequests(force){
+ if(syncedPushProcessing||!me())return {sent:0,kept:0,attempted:0};
+ const now=Date.now();
+ const due=(db.pushRequests||[]).filter(req=>{
+  if(!req||req.status==='sent')return false;
+  const pastorKind=req.kind&&req.kind.startsWith('pastor-');
+  if(pastorKind&&!isPastor())return false;
+  if(!pastorKind&&!isPastor()&&req.fromMemberId!==db.session.id)return false;
+  if(!force&&req.nextAttemptAt&&new Date(req.nextAttemptAt).getTime()>now)return false;
+  if(req.claimedAt&&now-new Date(req.claimedAt).getTime()<=120000&&req.claimedBy!==pushDeviceId())return false;
+  return true;
+ });
+ if(!due.length)return {sent:0,kept:0,attempted:0};
+ syncedPushProcessing=true;
+ let sent=0,kept=0,lastText='';
+ try{
+  for(const req of due){
+   const res=await attemptPushRequest(req);
+   if(res.ok){
+    sent++;
+    lastText='نجح الإرسال الفوري المنتظر '+pushRequestDestLabel(req)+(res.recipients!==null&&res.recipients!==undefined?' (المستلمون: '+res.recipients+')':'')+'.';
+   }else{
+    kept++;
+    lastText='ما زال الإرسال الفوري المنتظر '+pushRequestDestLabel(req)+' متعذرًا: '+(res.detail||res.reason||'')+' وسيُعاد تلقائيًا.';
+   }
+  }
+ }finally{syncedPushProcessing=false}
+ if(lastText)recordPushResult(sent>0&&kept===0,lastText+(kept?' بقي '+kept+' طلبًا منتظرًا.':''));
+ return {sent:sent,kept:kept,attempted:due.length};
+}
+function pushRelayStatusText(){
+ if(!pushRelayState)return 'الوسيط الخادمي: لم يُفحص بعد على هذا الجهاز؛ أول إرسال يفحصه.';
+ const when=pushRelayState.at?' (آخر فحص: '+fmtDate(pushRelayState.at)+')':'';
+ if(pushRelayState.state==='deployed')return 'الوسيط الخادمي منشور ويعمل ✓ المفتاح مضبوط مرة واحدة على الخادم، ولا حاجة لأي مفتاح على جهازك.'+when;
+ if(pushRelayState.state==='not-deployed')return 'الوسيط الخادمي غير منشور بعد على Supabase، فالإشعارات الفورية منتظرة وستُرسل تلقائيًا بعد نشره مرة واحدة على الخادم. لا تلصق مفتاحًا على جهازك.'+when;
+ if(pushRelayState.state==='not-configured')return 'الوسيط الخادمي منشور لكن سرّ مفتاح OneSignal غير مضبوط عنده بعد، فالإشعارات الفورية منتظرة وستُرسل تلقائيًا بعد ضبطه مرة واحدة على الخادم.'+when;
+ if(pushRelayState.state==='outdated')return 'الوسيط الخادمي المنشور نسخة قديمة لا تعرف كل أنواع الإرسال بعد؛ يلزم تحديثه مرة واحدة على الخادم، والطلبات المنتظرة ستُرسل تلقائيًا بعده.'+when;
+ return 'تعذّر فحص الوسيط الخادمي آخر مرة'+(pushRelayState.detail?': '+pushRelayState.detail:'')+' الطلبات المنتظرة تُعاد تلقائيًا.'+when;
 }
 function pushKeySetupHTML(suffix,compact){
  if(!isPastor())return '';
  const status=pushKeyStatus();
- const pending=pendingPushForHere().length;
- if(compact&&status==='ready'&&!pending)
-  return `<p class="note">الإرسال الفوري جاهز على هذا الجهاز ✓ (${pushKeyFingerprint()})</p>`;
- const pendingNote=pending?`<p class="err">يوجد ${pending} إشعار فوري بانتظار الإرسال على هذا الجهاز. ${status==='ready'?'اضغط «إعادة إرسال المنتظر الآن».':'بعد حفظ المفتاح هنا سيُرسل تلقائيًا.'}</p>`:'';
- return `<div class="card keyWarning" role="alert"><h3>مفتاح إرسال الإشعارات الفورية (للراعي)</h3>
- <p class="note">${status==='ready'?'المفتاح محفوظ على هذا الجهاز ✓ ('+pushKeyFingerprint()+').':status==='invalid'?'المفتاح المحفوظ غير صالح؛ الصق مفتاح OneSignal REST API الصحيح كاملًا.':'<b>لا مفتاح إرسال محفوظ على هذا الجهاز بعد.</b> بدونه يُحفظ الإشعار داخل التطبيق فقط ولا يصل فوريًا حتى والتطبيق مطفي.'}
- يُحفظ المفتاح على هذا الجهاز والمتصفح فقط، ولا يُرسل مع بيانات التطبيق المتزامنة، ويعمل بعد حفظه مرة واحدة في نسخ «عند قدمي يسوع» الأربع على نفس الجهاز والمتصفح. إذا بدّلت الجهاز أو المتصفح يلزم حفظه هناك من جديد.</p>
+ const pending=pendingPushCount();
+ if(compact){
+  const warn=pushRelayState&&(pushRelayState.state==='not-deployed'||pushRelayState.state==='not-configured'||pushRelayState.state==='outdated');
+  return `<p class="${warn?'err':'note'}">${esc(pushRelayStatusText())}${pending?' يوجد '+pending+' طلب إشعار فوري منتظر وسيُعاد تلقائيًا.':''}</p>`;
+ }
+ const pendingNote=pending?`<p class="err">يوجد ${pending} طلب إشعار فوري منتظر. يُعاد تلقائيًا عند المزامنة والفتح وعودة الاتصال، أو اضغط «إعادة إرسال المنتظر الآن».</p>`:'';
+ return `<div class="card"><h3>الإرسال الفوري والوسيط الخادمي (للراعي)</h3>
+ <p class="note">${esc(pushRelayStatusText())}</p>
  ${pendingNote}
- <label>مفتاح OneSignal REST API<input id="pushRestKey-${suffix}" class="pushRestKeyInput" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${status==='ready'?'•••••••• (محفوظ — الصق هنا فقط للاستبدال)':'الصق المفتاح هنا'}"></label>
- <div class="row"><button class="primary" data-save-push-key="${suffix}" style="width:auto">حفظ المفتاح على هذا الجهاز</button>${status==='ready'?`<button class="small" data-test-push="1">إرسال إشعار تجريبي لنفسي</button><button class="danger small" data-del-push-key="1">حذف المفتاح</button>`:''}${pending&&status==='ready'?'<button class="small" data-retry-pending-push="1">إعادة إرسال المنتظر الآن</button>':''}</div>
- ${lastPushResult?`<p class="${lastPushResult.ok?'sub':'err'}">نتيجة آخر إرسال فوري (${fmtDate(lastPushResult.at)}): ${esc(lastPushResult.text)}</p>`:''}</div>`;
+ <div class="row"><button class="primary" data-test-push="1" style="width:auto">إرسال إشعار تجريبي لنفسي</button>${pending?'<button class="small" data-retry-pending-push="1">إعادة إرسال المنتظر الآن</button>':''}</div>
+ ${lastPushResult?`<p class="${lastPushResult.ok?'sub':'err'}">نتيجة آخر إرسال فوري (${fmtDate(lastPushResult.at)}): ${esc(lastPushResult.text)}</p>`:''}
+ <details><summary>مفتاح احتياطي اختياري على هذا الجهاز (غير مطلوب)</summary>
+ <p class="note">${status==='ready'?'يوجد مفتاح احتياطي محفوظ على هذا الجهاز ✓ ('+pushKeyFingerprint()+')، ويُستخدم فقط إن تعذّر الوسيط الخادمي تعذرًا مؤكدًا.':status==='invalid'?'المفتاح الاحتياطي المحفوظ على هذا الجهاز غير صالح، ولن يُستخدم؛ الإرسال عبر الوسيط الخادمي لا يتأثر به.':'لا مفتاح احتياطي على هذا الجهاز، وهذا طبيعي: الإرسال كله عبر الوسيط الخادمي. لصق مفتاح هنا اختياري تمامًا وليس شرطًا لأي إرسال.'}
+ إن حُفظ، يبقى على هذا الجهاز والمتصفح فقط ولا يُرسل مع بيانات التطبيق المتزامنة.</p>
+ <label>مفتاح OneSignal REST API الاحتياطي<input id="pushRestKey-${suffix}" class="pushRestKeyInput" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${status==='ready'?'•••••••• (محفوظ — الصق هنا فقط للاستبدال)':'اختياري — الصق هنا إن أردت احتياطيًا'}"></label>
+ <div class="row"><button class="small" data-save-push-key="${suffix}">حفظ المفتاح الاحتياطي على هذا الجهاز</button>${status!=='missing'?'<button class="danger small" data-del-push-key="1">حذف المفتاح الاحتياطي</button>':''}</div>
+ </details></div>`;
+}
+function pastorKeyWarningHTML(){
+ if(!isPastor()||!pushRelayState)return '';
+ if(!['not-deployed','not-configured','outdated'].includes(pushRelayState.state))return '';
+ const pending=pendingPushCount();
+ return `<div class="card keyWarning" role="alert"><b>⚠ الوسيط الخادمي للإشعارات الفورية غير جاهز بعد</b>
+ <p class="note">${esc(pushRelayStatusText())}
+ الإشعارات تُحفظ داخل التطبيق كالمعتاد${pending?'، ويوجد '+pending+' طلب إشعار فوري منتظر سيُرسل تلقائيًا بعد تجهيز الوسيط':''}. لا حاجة للصق أي مفتاح على جهازك.</p>
+ <button class="primary" data-go-push-settings>عرض حالة الإشعارات الفورية من الإعدادات</button></div>`;
 }
 function pushKeyStatus(){
  const key=cleanPushKey(getPushRestKey());
  if(!key)return 'missing';
  if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key)||key.length<20)return 'invalid';
  return 'ready';
-}
-function pastorKeyWarningHTML(){
- if(!isPastor()||pushKeyStatus()==='ready')return '';
- const invalid=pushKeyStatus()==='invalid';
- return `<div class="card keyWarning" role="alert"><b>⚠ الإرسال الفوري غير جاهز على هذا الجهاز</b>
- <p class="note">${invalid?'المفتاح المحفوظ على هذا الجهاز غير صالح (يبدو معرّف التطبيق لا مفتاح الإرسال).':'لا مفتاح إرسال محفوظ على هذا الجهاز.'}
- بدون المفتاح تُحفظ الإشعارات داخل التطبيق فقط ولا تصل فوريًا حتى والتطبيق مطفي.
- المفتاح يُحفظ على جهاز كل راعٍ على حدة، فإذا بدّلت الجهاز أو المتصفح أو ثبّتّ التطبيق من جديد يلزم حفظه هنا مرة أخرى.</p>
- <button class="primary" data-go-push-settings>حفظ مفتاح الإرسال الآن من الإعدادات</button></div>`;
 }
 function pushDeniedStepsHTML(){
  return `<br><span class="pushSteps">لتفعيلها: افتح التطبيق في Chrome، اضغط النقاط الثلاث ⋮، ثم «الإعدادات»، ثم «إعدادات الموقع»، ثم «الإشعارات»، واختر هذا الموقع واسمح. وإن كان التطبيق مثبّتًا: إعدادات الهاتف ← التطبيقات ← «عند قدمي يسوع» ← الإشعارات وفعّلها. ثم ارجع واضغط إعادة التفعيل.</span>`;
@@ -762,28 +1013,36 @@ function bindPushButtons(){
    if(verified===false){toast('رفضت خدمة الإشعارات هذا المفتاح، فلم يُحفظ. تأكد أنه مفتاح REST API لهذا التطبيق وانسخه كاملًا.','err');return}
    try{setPushRestKey(v)}catch(e){toast('تعذّر حفظ المفتاح على هذا الجهاز: '+((e&&e.message)?e.message:String(e)),'err');return}
    if(input)input.value='';
-   toast(verified?'تحققت الخدمة من المفتاح وحُفظ على هذا الجهاز فقط ✓':'حُفظ المفتاح على هذا الجهاز، لكن تعذّر التحقق منه الآن لضعف الاتصال. جرّب الإشعار التجريبي.',verified?'ok':'warn');
+   toast(verified?'تحققت الخدمة من المفتاح الاحتياطي وحُفظ على هذا الجهاز فقط ✓':'حُفظ المفتاح الاحتياطي على هذا الجهاز، لكن تعذّر التحقق منه الآن لضعف الاتصال.',verified?'ok':'warn');
    const retry=await retryPendingPush(false);
-   if(retry.sent)toast('أُرسل '+retry.sent+' إشعار فوري كان بانتظار حفظ المفتاح ✓');
+   const syncedRetry=await processSyncedPushRequests(true);
+   if(retry.sent||syncedRetry.sent)toast('أُرسل '+(retry.sent+syncedRetry.sent)+' إشعار فوري كان منتظرًا ✓');
    render(true);
   },'جارٍ التحقق…');
  });
  document.querySelectorAll('[data-del-push-key]').forEach(delKey=>{
   delKey.onclick=()=>{
-   if(!confirm('حذف مفتاح الإرسال من هذا الجهاز؟ لن تصل الإشعارات فوريًا من هذا الجهاز حتى تحفظه من جديد.'))return;
-   deletePushRestKey();toast('حُذف المفتاح من هذا الجهاز.');render(true);
+   if(!confirm('حذف المفتاح الاحتياطي من هذا الجهاز؟ الإرسال عبر الوسيط الخادمي يستمر كالمعتاد، ويتوقف الاحتياطي المحلي فقط.'))return;
+   deletePushRestKey();toast('حُذف المفتاح الاحتياطي من هذا الجهاز.');render(true);
   };
  });
  document.querySelectorAll('[data-retry-pending-push]').forEach(btn=>{
-  btn.onclick=()=>guard('retryPendingPush',btn,async()=>{await retryPendingPush(true);render(true)});
+  btn.onclick=()=>guard('retryPendingPush',btn,async()=>{
+   const legacy=await retryPendingPush(false);
+   const synced=await processSyncedPushRequests(true);
+   const sent=legacy.sent+synced.sent,kept=pendingPushCount();
+   toast(sent?'أُرسل '+sent+' إشعار فوري منتظر ✓'+(kept?' بقي '+kept+' منتظرًا.':''):(kept?'ما زال '+kept+' طلب إشعار فوري منتظرًا؛ '+pushRelayStatusText():'لا طلبات إشعار فوري منتظرة.'),sent&&!kept?'ok':'warn');
+   render(true);
+  });
  });
  document.querySelectorAll('[data-test-push]').forEach(testPush=>{
   testPush.onclick=()=>guard('testPush',testPush,async()=>{
    const m=me();if(!m)return;
-   toast('جارٍ إرسال إشعار تجريبي إليك…');
-   const res=await sendPushNotification('شخص محدد','إشعار تجريبي من تطبيق عند قدمي يسوع ✓',m.code);
-   recordPushResult(res.ok,res.ok?'نجح الإرسال التجريبي إليك'+(res.recipients!==null?' (المستلمون: '+res.recipients+')':'')+'.':'فشل الإرسال التجريبي: '+(res.detail||res.reason||''));
-   toast(lastPushResult.text,res.ok?'ok':'err');render(true);
+   toast('جارٍ إرسال إشعار تجريبي إليك عبر الوسيط الخادمي…');
+   const testReq=queuePushRequest('pastor-test',{sourceId:uid(),text:'إشعار تجريبي من تطبيق عند قدمي يسوع ✓'});
+   persist();await save();
+   const res=await deliverPushRequest(testReq,'التجريبي إليك');
+   toast(lastPushResult.text,res.ok?'ok':'warn');render(true);
   });
  });
 }
@@ -939,6 +1198,19 @@ function mergeInto(remote){
  out.notifications=Object.values(notifMap)
   .filter(n=>{const tomb=out.deletedNotifs.find(t=>t.id===n.id);return !tomb||new Date(n.at||0)>new Date(tomb.at)})
   .sort((a,b)=>new Date(a.at||0)-new Date(b.at||0));
+ // طلبات إشعار الراعي بردّ العضو: اتحاد بالمعرّف، والأحدث يغلب، والحذف بشواهد
+ const pushReqMap={};
+ (out.pushRequests||[]).forEach(x=>pushReqMap[x.id]=x);
+ (local.pushRequests||[]).forEach(x=>{
+  const r=pushReqMap[x.id];
+  if(!r||new Date(x._u||x.at||0)>new Date(r._u||r.at||0))pushReqMap[x.id]=x;
+ });
+ out.deletedPushRequests=mergeTombstones(out.deletedPushRequests,local.deletedPushRequests);
+ out.pushRequests=Object.values(pushReqMap).filter(x=>{
+  const tomb=out.deletedPushRequests.find(t=>t.id===x.id);
+  return !tomb||new Date(x._u||x.at||0)>new Date(tomb.at);
+ });
+ out.pushRequests=trimPushRequests(out.pushRequests);
  // صور وجداول: اتحاد بالمعرّف، الأحدث يغلب، والحذف بشواهد
  const galleryMap={};
  (out.gallery||[]).forEach(g=>galleryMap[g.id]=g);
@@ -1011,6 +1283,7 @@ async function syncFromRemote(){
  const fileEl=document.getElementById('galleryFile');
  const fileChosen=!!(fileEl&&fileEl.files&&fileEl.files.length);
  if(!(ae&&ae.tagName==='SELECT')&&!fileChosen)render(true);
+ processSyncedPushRequests().then(r=>{if(r&&r.sent)render(true)});
  return pulled;
 }
 /* ---------- واجهة مساعدة ---------- */
@@ -1913,9 +2186,17 @@ function bind(cur){
    toast('هذه المناسبة لم تعد معيّنة لك.','warn');render();return;
   }
   if(!row.responses)row.responses={};
-  row.responses[el.dataset.role]={memberId:db.session.id,status:el.dataset.duty,reason:reason,at:nowISO()};
-  row._u=nowISO();
+  const dutyAt=nowISO();
+  row.responses[el.dataset.role]={memberId:db.session.id,status:el.dataset.duty,reason:reason,at:dutyAt};
+  row._u=dutyAt;
+  const dutyMember=me();
+  const dutyReq=queuePushRequest('duty-response',{sourceId:monthKey+'-'+row.date+'-'+el.dataset.role+'-'+db.session.id+'-'+dutyAt,
+   dutyMonth:monthKey,dutyDate:row.date,dutyRole:el.dataset.role,
+   fromMemberId:db.session.id,fromName:dutyMember?dutyMember.name:'',
+   text:'ردّ '+(dutyMember?dutyMember.name:'عضو')+' على مناسبة '+dateLabel(row.date)+' ('+el.dataset.role+'): '+(el.dataset.duty==='confirmed'?'تأكيد الحضور ✓':'اعتذار'+(reason?' — '+reason:''))});
   await saveAndReport(el,el.dataset.duty==='confirmed'?'تم تأكيد حضورك، وصل الرد إلى الراعي.':'تم إرسال اعتذارك إلى الراعي.');
+  const dutyRelay=await notifyPastorOfMemberAction(dutyReq);
+  if(!dutyRelay.ok)toast('حُفظ ردّك، وإشعار الراعي الفوري منتظر وسيُعاد تلقائيًا'+(dutyRelay.notDeployed?' بعد نشر الوسيط الخادمي':'')+'.','warn');
   render(true);
  }));
  const send=document.getElementById('sendNotif');
@@ -1935,9 +2216,10 @@ function bind(cur){
   const nowN=nowISO();
   const notifId=uid();
   db.notifications.push({id:notifId,target:targetPersonId?'شخص محدد':target,targetPersonId:targetPersonId,text:text,at:nowN,_u:nowN,replies:[]});
+  const notifReq=queuePushRequest('pastor-notification',{sourceId:notifId,notificationId:notifId,text:text});
   await saveAndReport(send,targetPersonId?'تم إرسال الإشعار الخاص بنجاح.':'تم إرسال الإشعار بنجاح.');
   const destLabel=targetPersonId?'للشخص المحدد':target==='الكل'?'للكل':'لخدمة «'+target+'»';
-  const pushRes=await deliverPush(notifId,target,text,personCode,destLabel);
+  const pushRes=await deliverPushRequest(notifReq,destLabel);
   toast(lastPushResult.text,pushRes.ok?'ok':'warn');
   render();
  });
@@ -1950,13 +2232,19 @@ function bind(cur){
   if(!n){toast('هذا الإشعار لم يعد موجودًا.','warn');render();return}
   const m=me();
   if(!n.replies)n.replies=[];
-  const nowR=nowISO();n.replies.push({id:uid(),memberId:isPastor()?'pastor':db.session.id,name:isPastor()?m.name+' (الراعي)':m.name,text:text,at:nowR,_u:nowR});
+  const nowR=nowISO();const replyId=uid();
+  n.replies.push({id:replyId,memberId:isPastor()?'pastor':db.session.id,name:isPastor()?m.name+' (الراعي)':m.name,text:text,at:nowR,_u:nowR});
+  const pastorReq=isPastor()?null:queuePushRequest('member-reply',{sourceId:replyId,notificationId:n.id,
+   fromMemberId:db.session.id,fromName:m.name,text:'ردّ '+m.name+': '+text});
+  const replyReq=isPastor()?queuePushRequest('pastor-reply',{sourceId:replyId,notificationId:n.id,text:'ردّ الراعي: '+text}):null;
   await saveAndReport(el,'تم إرسال الرد بنجاح.');
-  if(isPastor()){
-   const pp=n.targetPersonId?db.members.find(x=>x.id===n.targetPersonId):null;
-   const rTarget=n.targetPersonId?'person:'+n.targetPersonId:n.target;
+  if(pastorReq){
+   const relay=await notifyPastorOfMemberAction(pastorReq);
+   toast(relay.ok?'وصل ردّك، وأُرسل إشعار فوري إلى الراعي ✓':'حُفظ ردّك، وإشعار الراعي الفوري منتظر وسيُعاد تلقائيًا'+(relay.notDeployed?' بعد نشر الوسيط الخادمي':'')+'.',relay.ok?'ok':'warn');
+  }
+  if(replyReq){
    const rDest=n.targetPersonId?'للشخص المحدد':n.target==='الكل'?'للكل':'لخدمة «'+n.target+'»';
-   await deliverPush('reply-'+nowR,rTarget,'ردّ الراعي: '+text,pp?pp.code:null,rDest);
+   await deliverPushRequest(replyReq,'بردّ الراعي '+rDest);
    toast(lastPushResult.text,lastPushResult.ok?'ok':'warn');
   }
   render(true);
@@ -1970,6 +2258,10 @@ function bind(cur){
   await syncFromRemote();
   db.notifications=db.notifications.filter(n=>n.id!==el.dataset.delNotif);
   db.deletedNotifs.push({id:el.dataset.delNotif,at:nowISO()});removePendingPush(el.dataset.delNotif);
+  if(!Array.isArray(db.deletedPushRequests))db.deletedPushRequests=[];
+  (db.pushRequests||[]).filter(x=>x.notificationId===el.dataset.delNotif&&x.status!=='sent')
+   .forEach(x=>db.deletedPushRequests.push({id:x.id,at:nowISO()}));
+  db.pushRequests=(db.pushRequests||[]).filter(x=>x.notificationId!==el.dataset.delNotif||x.status==='sent');
   if(editNotifId===el.dataset.delNotif)editNotifId=null;
   await saveAndReport(el,'تم حذف الإشعار.');render();
  }));
@@ -2015,6 +2307,10 @@ function bind(cur){
   if(!isPastor()&&r.memberId!==db.session.id){toast('لا تقدر حذف رد غيرك.','err');return}
   n.replies=n.replies.filter(x=>x.id!==rid);
   db.deletedReplies.push({id:rid,at:nowISO()});
+  db.pushRequests=(db.pushRequests||[]).filter(x=>x.sourceId!==rid);
+  if(!Array.isArray(db.deletedPushRequests))db.deletedPushRequests=[];
+  db.deletedPushRequests.push({id:'member-reply-'+rid,at:nowISO()});
+  db.deletedPushRequests.push({id:'pastor-reply-'+rid,at:nowISO()});
   if(editReplyId===rid)editReplyId=null;
   await saveAndReport(el,'تم حذف الرد.');render(true);
  }));
@@ -2138,14 +2434,14 @@ async function heartbeat(){
  finally{heartbeatBusy=false}
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){syncFromRemote();heartbeat()}});
-window.addEventListener('online',()=>{syncFromRemote();retryPendingPush(false).then(r=>{if(r&&r.sent)render(true)})});
+window.addEventListener('online',()=>{syncFromRemote();retryPendingPush(false).then(()=>processSyncedPushRequests(true)).then(r=>{if(r&&r.sent)render(true)})});
 render();
 initAppUpdate();
 initOneSignalWithRetry(2).then(async OS=>{if(OS){refreshPushState(OS);if(pushState==='subscribed'&&me())await tagPushSubscription()}render(true)});
 if(churchCtx&&churchCtx.churchName)applyChurchIdentity(churchCtx);
 loadRegistry().then(()=>{resolveLinkChurch();if(!me()&&!founderSession)render(true)});
 if(ROW_ID&&me())syncFromRemote();
-retryPendingPush(false).then(r=>{if(r&&r.sent)render(true)});
+retryPendingPush(false).then(()=>processSyncedPushRequests(true)).then(r=>{if(r&&r.sent)render(true)});
 setInterval(()=>{
  if(pushState!=='subscribed'&&'Notification' in window&&pushSupported()){const p=Notification.permission;if(p!==pushState){pushState=p;render(true)}}
  const cur=stack[stack.length-1];

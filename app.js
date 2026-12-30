@@ -5,13 +5,13 @@ const SESSION_KEY='at-jesus-feet-churches-session'; // جلسة الراعي/ا�
 const THEME_KEY='at-jesus-feet-churches-theme';
 const FOUNDER_NAME='صموئيل سمعان';
 const FOUNDER_PHONE='+963938092717';
-const APP_VERSION=6; // بصمة الإصدار الظاهرة «الإصدار ٦» بقرار المستخدم في 2026-12-30: أي تحديث لتطبيقات الكنائس يأخذ الرقم ٢ ويزداد مع كل تحديث
+const APP_VERSION=7; // بصمة الإصدار الظاهرة «الإصدار ٧» بقرار المستخدم في 2026-12-30: أي تحديث لتطبيقات الكنائس يأخذ الرقم ٢ ويزداد مع كل تحديث
 const APP_MARK='نحو خدمة أفضل · فكرة Samuel Samaan';
 function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=16; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر. بصمة الإصدار الظاهرة «الإصدار ٦»
+const APP_BUILD=17; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر. بصمة الإصدار الظاهرة «الإصدار ٧»
 const APP_UPDATE_PENDING_KEY='at-jesus-feet-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -1727,6 +1727,7 @@ function captureInputs(){
  const vals={};
  document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{if(el.type!=='file'&&el.type!=='password')vals[el.id]=el.value});
  document.querySelectorAll('#app input.mSvc').forEach(el=>{vals['svc:'+el.value]=el.checked});
+ document.querySelectorAll('#app input[type=radio][name]:checked').forEach(el=>{vals['radio:'+el.name]=el.value});
  if(vals.pCode&&!vals.loginCode)vals.loginCode=vals.pCode;
  const ae=document.activeElement;
  const focus=(ae&&ae.id&&document.getElementById('app').contains(ae))
@@ -1740,6 +1741,7 @@ function restoreInputs(saved){
   if(el.type!=='file'&&el.type!=='password'&&vals[el.id]!==undefined&&vals[el.id]!==''){try{el.value=vals[el.id]}catch(e){}}
  });
  document.querySelectorAll('#app input.mSvc').forEach(el=>{if(vals['svc:'+el.value]!==undefined)el.checked=vals['svc:'+el.value]});
+ document.querySelectorAll('#app input[type=radio][name]').forEach(el=>{if(vals['radio:'+el.name]!==undefined)el.checked=el.value===vals['radio:'+el.name]});
  if(saved.focus){
   const el=document.getElementById(saved.focus.id);
   if(el&&document.activeElement!==el){
@@ -2321,12 +2323,20 @@ function scheduleHTML(){
  }).join('')}
  </div>`).join('')}`;
 }
-function notifTargetOptions(selected){
- const personSel=selected&&selected.startsWith('person:')?selected.slice(7):null;
- const people=(db.members||[]).filter(x=>x&&x.id).slice().sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''),'ar'));
- return `<option value="الكل" ${selected==='الكل'?'selected':''}>الكل</option>`
-  +servicesList().map(sv=>`<option value="${esc(sv)}" ${selected===sv?'selected':''}>خدمة: ${esc(sv)}</option>`).join('')
-  +(people.length?people.map(x=>`<option value="person:${esc(x.id)}" ${personSel===x.id?'selected':''}>خاص: ${esc(x.name||x.code||'عضو')} (${x.role==='pastor'?'راعٍ':'عضو'})</option>`).join(''):'<option value="" disabled>لا أعضاء مسجّلين بعد — أضفهم من شاشة الأعضاء</option>');
+function notifTargetOptions(name,selected){
+ // قائمة ظاهرة مباشرة لا منسدلة: المنسدلة كانت تتجمد على بيانات قديمة لأن
+ // المزامنة لا تعيد الرسم أثناء تركيزها، والأعضاء كانوا بعد كل الخدمات.
+ const people=(db.members||[]).filter(x=>x&&x.id).slice().sort((a,b)=>((b.joinedAt?1:0)-(a.joinedAt?1:0))||String(a.name||'').localeCompare(String(b.name||''),'ar'));
+ const opt=(val,label)=>`<label class="targetOpt"><input type="radio" name="${esc(name)}" value="${esc(val)}" ${selected===val?'checked':''}><span>${label}</span></label>`;
+ return `<div class="targetList" role="radiogroup" aria-label="إلى من يُرسل الإشعار">`
+  +opt('الكل','الكل')
+  +(people.length?people.map(x=>opt('person:'+x.id,'خاص: '+esc(x.name||x.code||'عضو')+' ('+(x.role==='pastor'?'راعٍ':'عضو')+(x.joinedAt?' · منضم ✓':' · لم ينضم بعد')+')')).join(''):'<p class="note">لا أعضاء مسجّلين بعد — أضفهم من شاشة الأعضاء</p>')
+  +servicesList().map(sv=>opt(sv,'خدمة: '+esc(sv))).join('')
+  +`</div>`;
+}
+function notifTargetValue(name){
+ const el=document.querySelector('input[name="'+name+'"]:checked');
+ return el?el.value:'الكل';
 }
 function notifTargetLabel(n){
  if(n.targetPersonId)return 'خاص: '+(memberName(n.targetPersonId)||'شخص لم يعد مسجّلًا');
@@ -2418,7 +2428,7 @@ function notificationsHTML(){
  return `<h2>الإشعارات</h2>
  ${pastorKeyWarningHTML()}
  ${isPastor()?`<div class="card"><h3>إرسال إشعار</h3>
- <label>إلى<select id="nTarget">${notifTargetOptions('الكل')}</select></label>
+ <div class="targetField"><span class="targetLabel">إلى</span>${notifTargetOptions('nTarget','الكل')}</div>
  <p class="note">الإشعار لشخص محدد خاص: لا يراه إلا أنت وذلك الشخص، وردّه يظهر لك فقط.</p>
  <label>النص<textarea id="nText" rows="3" maxlength="500"></textarea></label>
  ${pushKeySetupHTML('notif',true)}
@@ -2428,7 +2438,7 @@ function notificationsHTML(){
   const replies=(n.replies||[]).filter(r=>isPastor()||r.memberId===db.session.id||r.memberId==='pastor');
   const editing=isPastor()&&editNotifId===n.id;
   return `<div class="card"><div class="row"><span class="badge gold">${esc(notifTargetLabel(n))}</span><span class="sub">${fmtDate(n.at)}</span></div>
-  ${editing?`<label>إلى<select id="editTarget-${n.id}">${notifTargetOptions(n.targetPersonId?'person:'+n.targetPersonId:n.target)}</select></label>
+  ${editing?`<div class="targetField"><span class="targetLabel">إلى</span>${notifTargetOptions('editTarget-'+n.id,n.targetPersonId?'person:'+n.targetPersonId:n.target)}</div>
    <label>النص<textarea id="editText-${n.id}" rows="3" maxlength="500">${esc(n.text)}</textarea></label>
    <div class="row"><button class="primary" data-save-notif="${n.id}" style="width:auto">حفظ التعديل</button>
    <button class="small" data-cancel-notif="1">إلغاء</button></div>`
@@ -2780,7 +2790,7 @@ function bind(cur){
  const send=document.getElementById('sendNotif');
  if(send)send.onclick=()=>guard('sendNotif',send,async()=>{
   const text=document.getElementById('nText').value.trim();
-  const target=document.getElementById('nTarget').value;
+  const target=notifTargetValue('nTarget');
   const nerr=document.getElementById('notifErr');
   if(!text){if(nerr)nerr.textContent='اكتب نص الإشعار أولًا.';toast('اكتب نص الإشعار أولًا.','err');return}
   await syncFromRemote();
@@ -2848,7 +2858,7 @@ function bind(cur){
  document.querySelectorAll('[data-save-notif]').forEach(el=>el.onclick=()=>guard('saveNotif'+el.dataset.saveNotif,el,async()=>{
   const id=el.dataset.saveNotif;
   const text=document.getElementById('editText-'+id).value.trim();
-  const target=document.getElementById('editTarget-'+id).value;
+  const target=notifTargetValue('editTarget-'+id);
   if(!text){toast('اكتب نص الإشعار أولًا.','err');return}
   await syncFromRemote();
   const n=db.notifications.find(x=>x.id===id);

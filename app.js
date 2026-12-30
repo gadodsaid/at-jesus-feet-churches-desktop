@@ -4,13 +4,13 @@ const FOUNDER_KEY='at-jesus-feet-churches-founder';
 const THEME_KEY='at-jesus-feet-churches-theme';
 const FOUNDER_NAME='صموئيل سمعان';
 const FOUNDER_PHONE='+963938092717';
-const APP_VERSION=1; // بصمة الإصدار الظاهرة تبقى «الإصدار ١» ولا تصير اثنين أبدًا حتى يقول المستخدم ابدأ بتحديث أرقام الإصدارات؛ يُرفع البناء الداخلي APP_BUILD وحده
+const APP_VERSION=2; // بصمة الإصدار الظاهرة «الإصدار ٢» بقرار المستخدم في 2026-12-30: أي تحديث لتطبيقات الكنائس يأخذ الرقم ٢ ويزداد مع كل تحديث
 const APP_MARK='نحو خدمة أفضل · فكرة Samuel Samaan';
 function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=11; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر. بصمة الإصدار الظاهرة تبقى «الإصدار ١» حتى يقول المستخدم ابدأ بتحديث أرقام الإصدارات
+const APP_BUILD=12; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر. بصمة الإصدار الظاهرة «الإصدار ٢»
 const APP_UPDATE_PENDING_KEY='at-jesus-feet-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -741,6 +741,22 @@ async function enablePush(btn){
   toast('تم تفعيل الإشعارات الفورية وربطها برقم تعريفك وخدماتك ✓');
  }catch(e){pushError=(e&&e.message)?e.message:String(e);console.error('[push]',e);toast('تعذّر تفعيل الإشعارات الفورية: '+pushError,'err');render(true)}
 }
+
+async function ensurePushLinkedHere(){
+ // قبل أي إشعار تجريبي: تفعيل/إعادة ربط اشتراك هذا الجهاز برقم تعريف
+ // الشخص داخل هذه النسخة بالذات. الاشتراك في نسخة أخرى (برقم تعريف بلا
+ // معرّف كنيسة مثلًا) لا يكفي، وبدون هذا الربط يرد OneSignal بـ HTTP 200
+ // وid فارغ أي لا مشترك مطابق، فلا يصل شيء رغم نجاح الطلب ظاهريًا.
+ if(!pushSupported())return {ok:false,detail:'هذا المتصفح لا يدعم الإشعارات الفورية على هذا الجهاز.'};
+ if('Notification' in window&&Notification.permission==='denied')
+  return {ok:false,detail:'الإشعارات محظورة من إعدادات المتصفح لهذا الموقع. فعّلها من إعدادات الموقع ثم أعد المحاولة.'};
+ await enablePush();
+ if(pushState==='subscribed'&&pushLinkState==='linked')return {ok:true};
+ return {ok:false,detail:pushLinkError||pushError||'لم يكتمل تفعيل الإشعارات الفورية وربطها برقم تعريفك على هذا الجهاز بعد. اضغط «إعادة تفعيل الإشعارات الفورية» ثم أعد الإرسال التجريبي.'};
+}
+function oneSignalNoRecipientDetail(){
+ return 'لا مشترك فوري مطابق بعد: الإشعارات الفورية غير مفعّلة أو غير مرتبطة برقم التعريف على جهاز المستقبِل في هذه النسخة. فعّلها من زر «تفعيل/إعادة تفعيل الإشعارات الفورية» على ذلك الجهاز ثم أعد الإرسال.';
+}
 function pushBannerHTML(){
  // زر الإشعارات الفورية ظاهر دائمًا بحالته الصحيحة، ولا يختفي بصمت أبدًا
  const states={
@@ -938,7 +954,8 @@ async function relayPushRequest(req){
   if(data.reason){
    const notConfigured=data.reason==='relay-not-configured'||data.reason==='relay-key-missing';
    setPushRelayState(notConfigured?'not-configured':'deployed',data.detail||'');
-   return {ok:false,reason:data.reason,notDeployed:notConfigured,detail:data.detail||data.error||('HTTP '+r.status)};
+   const noRecip=data.reason==='no-recipients'||/^HTTP 200$/.test(String(data.detail||''));
+   return {ok:false,reason:noRecip?'no-recipients':data.reason,notDeployed:notConfigured,detail:noRecip?oneSignalNoRecipientDetail():(data.detail||data.error||('HTTP '+r.status))};
   }
   if(r.status===404){
    setPushRelayState('not-deployed','');
@@ -1181,12 +1198,13 @@ async function sendPushNotification(target,text,personCode){
    ({r,data}=await post(body));
   }
   if(r.ok&&data.id&&data.recipients!==0)return {ok:true,recipients:(typeof data.recipients==='number'?data.recipients:null),id:data.id};
+  if(r.ok&&!data.id)return {ok:false,reason:'no-recipients',detail:oneSignalNoRecipientDetail()};
   let detail='';
   if(data.errors){
    detail=Array.isArray(data.errors)?data.errors.join('؛ '):JSON.stringify(data.errors);
   }
   if(/not subscribed|no.*subscri|invalid_aliases/i.test(detail))
-   detail='لا مشترك فوري مطابق بعد: الشخص لم يفعّل الإشعارات الفورية أو لم يكتمل ربطها برقم تعريفه. ('+detail+')';
+   detail=oneSignalNoRecipientDetail();
   else if(r.status===401||r.status===403)
    detail='رفضت خدمة الإشعارات المفتاح (HTTP '+r.status+'). تأكد أنه مفتاح REST API لهذا التطبيق. '+detail;
   else if(r.ok&&data.recipients===0)detail='قبلت خدمة الإشعارات الطلب لكن عدد المستلمين صفر: لا مشترك فوري مطابق ومرتبط بعد.';
@@ -1247,7 +1265,9 @@ function bindPushButtons(){
  document.querySelectorAll('[data-test-push]').forEach(testPush=>{
   testPush.onclick=()=>guard('testPush',testPush,async()=>{
    const m=me();if(!m)return;
-   toast('جارٍ إرسال إشعار تجريبي إليك عبر الوسيط الخادمي…');
+   toast('جارٍ التأكد من ربط إشعارات هذا الجهاز برقم تعريفك ثم إرسال التجريبي…');
+   const linked=await ensurePushLinkedHere();
+   if(!linked.ok){recordPushResult(false,'تعذّر الإرسال الفوري التجريبي إليك الآن: '+linked.detail);toast(lastPushResult.text,'warn');render(true);return}
    const testReq=queuePushRequest('pastor-test',{sourceId:uid(),text:'إشعار تجريبي من تطبيق عند قدمي يسوع ✓'});
    persist();await save();
    const res=await deliverPushRequest(testReq,'التجريبي إليك');

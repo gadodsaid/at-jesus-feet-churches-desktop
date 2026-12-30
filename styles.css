@@ -143,6 +143,14 @@ html[data-theme="dark"] .appUpdate-error{color:#ffb4ab!important}
 @media(max-width:560px){.appUpdateBtn{width:100%}}
 
 
+/* عزل المؤسس والنسخة الاحتياطية الكاملة (بناء 10) */
+.isolationNotice{border:2px solid var(--accent)}
+.backupCard textarea,.isolationNotice textarea{width:100%}
+#pendingInviteText{width:100%;direction:rtl;text-align:right}
+.restoreSummary,.restoreReport{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0;background:var(--bg)}
+.restoreReport .sub{margin:4px 0}
+.editChurchForm{border-top:1px solid var(--line);margin-top:12px;padding-top:8px}
+
 /* ===== نسخة Windows: تصميم واسع وشريط جانبي ===== */
 @media (min-width:900px){
  body{padding-inline-start:264px;font-size:17px}

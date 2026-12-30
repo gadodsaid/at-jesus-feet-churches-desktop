@@ -4,13 +4,13 @@ const FOUNDER_KEY='at-jesus-feet-churches-founder';
 const THEME_KEY='at-jesus-feet-churches-theme';
 const FOUNDER_NAME='صموئيل سمعان';
 const FOUNDER_PHONE='+963938092717';
-const APP_VERSION=1; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
+const APP_VERSION=1; // بصمة الإصدار الظاهرة تبقى «الإصدار ١» ولا تصير اثنين أبدًا حتى يقول المستخدم ابدأ بتحديث أرقام الإصدارات؛ يُرفع البناء الداخلي APP_BUILD وحده
 const APP_MARK='نحو خدمة أفضل · فكرة Samuel Samaan';
 function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=9; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر
+const APP_BUILD=10; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر. بصمة الإصدار الظاهرة تبقى «الإصدار ١» حتى يقول المستخدم ابدأ بتحديث أرقام الإصدارات
 const APP_UPDATE_PENDING_KEY='at-jesus-feet-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -222,8 +222,19 @@ const SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZ
 const REGISTRY_ROW='at-jesus-feet-churches-registry';
 let churchCtx=null;try{churchCtx=JSON.parse(localStorage.getItem(CTX_KEY)||'null')}catch(e){}
 let ROW_ID=churchCtx&&churchCtx.churchId?'ajf-church-'+churchCtx.churchId:null; // صف بيانات كل كنيسة منفصل تمامًا
-let registry=null; // {founder:{code,pin,_u},churches:[...],deletedChurches:[]}
-let founderSession=false;try{founderSession=localStorage.getItem(FOUNDER_KEY)==='1'}catch(e){}
+let registry=null; // {founder:{code,pinHash,pinSalt,_u},churches:[بيانات وصفية بلا رمز راعٍ ولا تجزئته],deletedChurches:[]}
+let founderSession=false; // اعتماد المؤسس بالذاكرة فقط (founderCred)، لا يُحفظ على الجهاز
+try{localStorage.removeItem(FOUNDER_KEY)}catch(e){} // إلغاء جلسة المؤسس المحفوظة القديمة
+let founderCred=null; // {code,pin} بالذاكرة فقط أثناء جلسة المؤسس
+let sessionCred=null; // {code,pin,role} بالذاكرة فقط أثناء جلسة الراعي/العضو؛ لا PIN واضح في localStorage أبدًا
+let founderExists=null; // من بيانات وصفية غير حساسة عبر الوسيط قبل الدخول
+let pendingPastorInvite=null; // رسالة دعوة الراعي برمزه، تظهر مرة واحدة بعد إنشاء الكنيسة ثم تُمسح
+let pendingChurchSeeds={}; // بذرة صف كنيسة فشل إنشاؤها/التراجع عنها، بالذاكرة فقط لإتمام الإنشاء
+let editChurchId=null;
+let memberPinTransient={}; // رمز عضو عُيّن في هذه الجلسة، بالذاكرة فقط ليظهر في دعوته مرة واحدة
+let restoreState=null; // ملف نسخة احتياطية مفكوك بالذاكرة بانتظار تأكيد صريح
+let restoreReport=null;
+let registryMigrationPending=false;
 let showShareAppForm=false; // خيار «مشاركة التطبيق» عند المؤسس وحده
 function normalizeChurchSlug(v){return String(v||'').trim().toLowerCase().replace(/[^a-z0-9-]/g,'-').replace(/-+/g,'-').replace(/^-|-$/g,'').slice(0,40)}
 function validChurchSlug(v){return /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])?$/.test(v||'')}
@@ -260,10 +271,12 @@ function applyChurchIdentity(c){
   dynamicManifestUrl=url;link.href=url;
  }catch(e){/* يبقى المانيفست العام عند تعذر إنشاء الخاص */}
 }
-function resolveLinkChurch(){
+async function resolveLinkChurch(){
  if(!linkChurchSlug){linkChurch=null;linkChurchState='none';return null}
- if(!registry){linkChurchState='loading';return null}
- linkChurch=registry.churches.find(c=>churchSlug(c)===linkChurchSlug)||null;
+ linkChurchState='loading';
+ const res=await loadMeta({slug:linkChurchSlug});
+ if(!res.ok){linkChurchState='error';return null}
+ linkChurch=res.meta||null;
  linkChurchState=linkChurch?'found':'invalid';
  if(linkChurch)applyChurchIdentity(linkChurch);
  return linkChurch;
@@ -277,8 +290,203 @@ function sbHeaders(extra){return Object.assign({'apikey':SB_KEY,'Authorization':
 function nowISO(){return new Date().toISOString()}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,10)}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+/* SECURITY-CORE-START */
+/* ---------- حماية الرموز: تجزئة SHA-256 بملح عشوائي لكل شخص ----------
+   لا PIN واضح في البيانات المتزامنة ولا localStorage: يُحفظ pinHash+pinSalt
+   فقط. التجزئة عبر WebCrypto، وبديلها عند غيابه تنفيذ SHA-256 نقي بنفس
+   الناتج. الرمز نفسه يبقى باعتماد الجلسة بالذاكرة فقط أثناء الجلسة. */
+function bytesToHex(bytes){return Array.from(bytes).map(b=>b.toString(16).padStart(2,'0')).join('')}
+function randomSalt(){
+ try{
+  const a=new Uint8Array(16);crypto.getRandomValues(a);return bytesToHex(a);
+ }catch(e){
+  let out='';for(let i=0;i<32;i++)out+='0123456789abcdef'[Math.floor(Math.random()*16)];
+  return out+Date.now().toString(16);
+ }
+}
+function sha256HexFallback(text){
+ const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+ let bytes;
+ try{bytes=new TextEncoder().encode(text)}catch(e){bytes=Uint8Array.from(unescape(encodeURIComponent(text)).split('').map(c=>c.charCodeAt(0)))}
+ const bitLen=bytes.length*8;
+ const padded=new Uint8Array((((bytes.length+9+63)>>6)<<6));
+ padded.set(bytes);padded[bytes.length]=0x80;
+ const view=new DataView(padded.buffer);
+ view.setUint32(padded.length-4,bitLen>>>0);
+ view.setUint32(padded.length-8,Math.floor(bitLen/4294967296));
+ let h=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+ const rotr=(x,n)=>((x>>>n)|(x<<(32-n)))>>>0;
+ const w=new Uint32Array(64);
+ for(let off=0;off<padded.length;off+=64){
+  for(let i=0;i<16;i++)w[i]=view.getUint32(off+i*4);
+  for(let i=16;i<64;i++){
+   const s0=(rotr(w[i-15],7)^rotr(w[i-15],18)^(w[i-15]>>>3))>>>0;
+   const s1=(rotr(w[i-2],17)^rotr(w[i-2],19)^(w[i-2]>>>10))>>>0;
+   w[i]=(w[i-16]+s0+w[i-7]+s1)>>>0;
+  }
+  let[a,b,c,d,e,f,g,hh]=h;
+  for(let i=0;i<64;i++){
+   const S1=(rotr(e,6)^rotr(e,11)^rotr(e,25))>>>0;
+   const ch=((e&f)^(~e&g))>>>0;
+   const t1=(hh+S1+ch+K[i]+w[i])>>>0;
+   const S0=(rotr(a,2)^rotr(a,13)^rotr(a,22))>>>0;
+   const maj=((a&b)^(a&c)^(b&c))>>>0;
+   const t2=(S0+maj)>>>0;
+   hh=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=b;b=a;a=(t1+t2)>>>0;
+  }
+  h=[(h[0]+a)>>>0,(h[1]+b)>>>0,(h[2]+c)>>>0,(h[3]+d)>>>0,(h[4]+e)>>>0,(h[5]+f)>>>0,(h[6]+g)>>>0,(h[7]+hh)>>>0];
+ }
+ return h.map(x=>x.toString(16).padStart(8,'0')).join('');
+}
+async function sha256Hex(text){
+ try{
+  if(crypto&&crypto.subtle&&crypto.subtle.digest){
+   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
+   return bytesToHex(new Uint8Array(digest));
+  }
+ }catch(e){/* البديل النقي أدناه بنفس الناتج */}
+ return sha256HexFallback(text);
+}
+async function hashPinWithSalt(pin,salt){return sha256Hex(String(salt)+':'+String(pin))}
+async function makePinCredential(pin){
+ const pinSalt=randomSalt();
+ return {pinHash:await hashPinWithSalt(pin,pinSalt),pinSalt:pinSalt};
+}
+async function verifyPersonPin(person,pin){
+ if(!person||!pin)return false;
+ if(person.pinHash&&person.pinSalt)return (await hashPinWithSalt(pin,person.pinSalt))===person.pinHash;
+ if(person.pin!==undefined&&person.pin!==null&&String(person.pin)!=='')return String(person.pin)===String(pin);
+ return false;
+}
+// ترحيل رمز واضح قديم إلى تجزئة وحذف الحقل الواضح. يعيد true إن غيّر شيئًا.
+async function migratePersonPin(person){
+ if(!person||typeof person!=='object')return false;
+ let changed=false;
+ if(person.pin!==undefined&&person.pin!==null&&String(person.pin)!==''){
+  if(!(person.pinHash&&person.pinSalt)){
+   const cred=await makePinCredential(String(person.pin));
+   person.pinHash=cred.pinHash;person.pinSalt=cred.pinSalt;
+  }
+  changed=true;
+ }
+ if('pin' in person){delete person.pin;changed=true}
+ return changed;
+}
+async function migrateDbPins(data){
+ if(!data||typeof data!=='object')return false;
+ let changed=false;
+ if(await migratePersonPin(data.pastor))changed=true;
+ if(Array.isArray(data.members))for(const m of data.members){if(await migratePersonPin(m))changed=true}
+ if(data.session&&'pin' in data.session){delete data.session.pin;changed=true}
+ return changed;
+}
+function stripPlainPins(value){
+ if(Array.isArray(value)){value.forEach(stripPlainPins);return value}
+ if(value&&typeof value==='object'){
+  for(const k of Object.keys(value)){
+   if(k==='pin')delete value[k];
+   else stripPlainPins(value[k]);
+  }
+ }
+ return value;
+}
+function hasPlainPinClient(value){
+ if(Array.isArray(value))return value.some(hasPlainPinClient);
+ if(value&&typeof value==='object'){
+  for(const k of Object.keys(value)){
+   if(k==='pin'&&value[k]!==null&&value[k]!==undefined&&String(value[k])!=='')return true;
+   if(hasPlainPinClient(value[k]))return true;
+  }
+ }
+ return false;
+}
+/* ---------- نسخة احتياطية كاملة مشفّرة AES-GCM بمفتاح PBKDF2 ----------
+   كلمة سر التصدير يختارها المؤسس ولا تُحفظ في أي مكان. فك التشفير على
+   جهازه فقط؛ كلمة خاطئة أو ملف تالف يفشل فك التشفير فلا يتغير شيء. */
+function bytesToBase64(bytes){
+ let bin='';const chunk=0x8000;
+ for(let i=0;i<bytes.length;i+=chunk)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+chunk));
+ return btoa(bin);
+}
+function base64ToBytes(b64){
+ const bin=atob(String(b64||''));
+ const out=new Uint8Array(bin.length);
+ for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);
+ return out;
+}
+async function deriveBackupKey(password,salt,iterations){
+ const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveKey']);
+ return crypto.subtle.deriveKey(
+  {name:'PBKDF2',salt:salt,iterations:iterations,hash:'SHA-256'},
+  material,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+async function encryptBackupPayload(payload,password){
+ const salt=new Uint8Array(16);crypto.getRandomValues(salt);
+ const iv=new Uint8Array(12);crypto.getRandomValues(iv);
+ const iterations=210000;
+ const key=await deriveBackupKey(password,salt,iterations);
+ const plain=new TextEncoder().encode(JSON.stringify(payload));
+ const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,plain);
+ return {
+  kind:'at-jesus-feet-churches-backup-file',version:1,appVersion:1,
+  stamp:payload.stamp||'',exportedAt:payload.exportedAt||null,
+  kdf:{name:'PBKDF2',hash:'SHA-256',iterations:iterations,salt:bytesToBase64(salt)},
+  cipher:{name:'AES-GCM',iv:bytesToBase64(iv)},
+  data:bytesToBase64(new Uint8Array(cipher))
+ };
+}
+async function decryptBackupEnvelope(envelope,password){
+ if(!envelope||envelope.kind!=='at-jesus-feet-churches-backup-file'||!envelope.kdf||!envelope.cipher||!envelope.data)
+  throw new Error('هذا الملف ليس ملف نسخة احتياطية من هذا التطبيق.');
+ const salt=base64ToBytes(envelope.kdf.salt);
+ const iv=base64ToBytes(envelope.cipher.iv);
+ const iterations=Number(envelope.kdf.iterations)||210000;
+ const key=await deriveBackupKey(password,salt,iterations);
+ let plain;
+ try{
+  plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:iv},key,base64ToBytes(envelope.data));
+ }catch(e){
+  throw new Error('كلمة سر الملف غير صحيحة أو الملف تالف؛ لم يتغير أي شيء.');
+ }
+ const payload=JSON.parse(new TextDecoder().decode(plain));
+ const problem=validateBackupPayload(payload);
+ if(problem)throw new Error(problem+' لم يتغير أي شيء.');
+ return payload;
+}
+function validateBackupPayload(payload){
+ if(!payload||payload.kind!=='at-jesus-feet-churches-backup-data')return 'محتوى النسخة الاحتياطية غير صالح.';
+ if(!payload.registry||!payload.registry.founder||!payload.registry.founder.code)return 'سجل المؤسس ناقص في النسخة الاحتياطية.';
+ if(!Array.isArray(payload.registry.churches))return 'قائمة الكنائس ناقصة في النسخة الاحتياطية.';
+ if(!Array.isArray(payload.churches))return 'بيانات الكنائس ناقصة في النسخة الاحتياطية.';
+ for(const row of payload.churches){
+  if(!row||!/^ajf-church-[A-Za-z0-9_-]+$/.test(String(row.rowId||'')))return 'صف كنيسة غير صالح في النسخة الاحتياطية.';
+  if(row.data!==null&&row.data!==undefined&&typeof row.data!=='object')return 'بيانات كنيسة غير صالحة في النسخة الاحتياطية.';
+ }
+ return '';
+}
+/* SECURITY-CORE-END */
+/* ---------- وسيط بيانات الكنائس: كل قراءة/كتابة عبره باعتماد الجلسة ----------
+   لا قراءة ولا كتابة مباشرة بمفتاح anon، ولا رجوع صامت إليه عند فشل
+   الوسيط؛ الفشل يظهر بسببِه ويبقى الحفظ المحلي منتظرًا المزامنة. */
+const GATEWAY_FUNCTION='church-data-gateway';
+async function gateway(payload){
+ try{
+  const r=await fetch(SB_URL+'/functions/v1/'+GATEWAY_FUNCTION,{method:'POST',headers:sbHeaders(),body:JSON.stringify(payload)});
+  const data=await r.json().catch(()=>({}));
+  if(r.ok&&data.ok)return Object.assign({ok:true,status:r.status},data);
+  return {ok:false,status:r.status,reason:data.reason||('http-'+r.status),
+   detail:data.detail||(r.status===404?'وسيط بيانات الكنائس غير منشور بعد على Supabase (HTTP 404)؛ لا تُقرأ البيانات ولا تُكتب بدونه.':'ردّ وسيط بيانات الكنائس بـ HTTP '+r.status+'.')};
+ }catch(e){
+  return {ok:false,status:0,reason:'network',detail:'لا يوجد اتصال الآن للوصول إلى وسيط بيانات الكنائس.'};
+ }
+}
+async function loadMeta(query){
+ const res=await gateway(Object.assign({action:'meta'},query||{}));
+ if(res.ok)founderExists=!!res.founderExists;
+ return res;
+}
 function defaultServices(){return DEFAULT_SERVICES.map((name,i)=>({id:'svc-'+i,name:name,_u:null}))}
-function seed(){return {pastor:null,members:[],services:defaultServices(),deletedServices:[],settings:{churchName:'',country:'',city:'',roleServices:{},_u:null},schedule:{month:currentMonth(),months:{},_u:null},notifications:[],gallery:[],deletedGallery:[],deletedMembers:[],deletedNotifs:[],deletedReplies:[],pushRequests:[],deletedPushRequests:[],session:null,_rev:0}}
+function seed(){return {pastor:null,members:[],services:defaultServices(),deletedServices:[],settings:{churchName:'',country:'',city:'',churchCode:'',churchId:'',roleServices:{},_u:null},schedule:{month:currentMonth(),months:{},_u:null},notifications:[],gallery:[],deletedGallery:[],deletedMembers:[],deletedNotifs:[],deletedReplies:[],pushRequests:[],deletedPushRequests:[],session:null,_rev:0}}
 function servicesList(){return (db.services||[]).map(x=>x.name)}
 function churchName(){return (db.settings&&db.settings.churchName)||(linkChurch&&linkChurch.churchName)||(churchCtx&&churchCtx.churchName)||'تنظيم خدمة الكنائس'}
 function churchPlace(){const st=(db.settings&&db.settings.churchName)?db.settings:(linkChurch||churchCtx||{});return [st.city,st.country].filter(Boolean).join('، ')}
@@ -299,7 +507,8 @@ function normalize(d){
  if(!Array.isArray(out.deletedServices))out.deletedServices=[];
  if(!out.settings||typeof out.settings!=='object')out.settings=base.settings;
  if(!out.settings.roleServices||typeof out.settings.roleServices!=='object')out.settings.roleServices={};
- out.settings.churchName=out.settings.churchName||'';out.settings.country=out.settings.country||'';out.settings.city=out.settings.city||'';
+ out.settings.churchName=out.settings.churchName||'';out.settings.country=out.settings.country||'';out.settings.city=out.settings.city||'';out.settings.churchCode=out.settings.churchCode||'';out.settings.churchId=out.settings.churchId||'';
+ if(out.session&&typeof out.session==='object')delete out.session.pin; // لا رمز جلسة محفوظ أبدًا
  const svcNames=out.services.map(x=>x.name);
  if(!Array.isArray(out.members))out.members=[];
  out.members=out.members.filter(x=>x&&x.id).map(x=>Object.assign({services:[],role:'member',joinedAt:null,lastLogin:null,lastSeen:null,presenceAt:null,notifSeenAt:null,_u:null},x,{role:'member',services:Array.isArray(x.services)?x.services.filter(s=>svcNames.includes(s)):[]}));
@@ -357,7 +566,7 @@ let editNotifId=null,editReplyId=null;
 function setAuthError(msg){authError=msg;const e=document.getElementById('authErr');if(e)e.textContent=msg}
 const busyActions=new Set();
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;render(true)});
-function persist(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}}
+function persist(){try{localStorage.setItem(KEY,JSON.stringify(stripPlainPins(JSON.parse(JSON.stringify(db)))))}catch(e){}}
 /* ---------- إشعارات OneSignal الفورية ---------- */
 const ONESIGNAL_APP_ID='3ff4f560-d425-4529-8902-74e48b778537';
 const PUSH_KEY_STORAGE='at-jesus-feet-shared-onesignal-rest-key'; // مفتاح واحد مشترك بين نسخ «عند قدمي يسوع» الأربع على نفس الجهاز والمتصفح
@@ -1047,80 +1256,134 @@ function bindPushButtons(){
  });
 }
 
-/* ---------- سجل المؤسس والكنائس ---------- */
-async function pullRow(id){
- try{
-  const r=await fetch(SB_URL+'/rest/v1/app_state?id=eq.'+encodeURIComponent(id)+'&select=data',{headers:sbHeaders()});
-  if(!r.ok)return {ok:false,data:null};
-  const rows=await r.json();
-  return {ok:true,data:rows.length?rows[0].data:null};
- }catch(e){return {ok:false,data:null}}
-}
-async function pushRow(id,data){
- try{
-  const r=await fetch(SB_URL+'/rest/v1/app_state',{method:'POST',headers:sbHeaders({'Prefer':'resolution=merge-duplicates'}),body:JSON.stringify({id:id,data:data,updated_at:nowISO()})});
-  return r.ok;
- }catch(e){return false}
-}
+/* ---------- سجل المؤسس والكنائس عبر الوسيط ----------
+   السجل للمؤسس فقط، ومدخلات الكنائس فيه بيانات وصفية بلا رمز راعٍ ولا
+   تجزئته (تجزئة الراعي في صف كنيسته وحده). قبل الدخول لا تُقرأ بيانات أي
+   كنيسة؛ اسم الكنيسة على رابطها الخاص يأتي من meta وصفية غير حساسة. */
 function normalizeRegistry(r){
  const out=(r&&typeof r==='object')?r:{};
  if(!out.founder||typeof out.founder!=='object')out.founder=null;
  if(!Array.isArray(out.churches))out.churches=[];
- out.churches=out.churches.filter(c=>c&&c.id&&c.code&&c.pin).map(c=>Object.assign({country:'',city:'',churchName:'',pastorName:'',churchCode:'',linkSlug:'',active:true,createdAt:null,_u:null},c));
+ out.churches=out.churches.filter(c=>c&&c.id&&c.code).map(c=>Object.assign({country:'',city:'',churchName:'',pastorName:'',churchCode:'',linkSlug:'',active:true,createdAt:null,_u:null},c));
  const usedSlugs=new Set();
  out.churches.forEach(c=>{let slug=normalizeChurchSlug(c.linkSlug||c.churchCode||c.id);if(!validChurchSlug(slug)||usedSlugs.has(slug))slug=normalizeChurchSlug((c.churchCode||c.id)+'-'+c.id);c.linkSlug=slug;usedSlugs.add(slug)});
  if(!Array.isArray(out.deletedChurches))out.deletedChurches=[];
  return out;
 }
-async function loadRegistry(){
- const pulled=await pullRow(REGISTRY_ROW);
- if(!pulled.ok){if(linkChurchSlug&&!linkChurch)linkChurchState='error';return pulled}
- registry=normalizeRegistry(pulled.data);
- resolveLinkChurch();
- return {ok:true,data:registry};
-}
-async function saveRegistry(){
- if(!registry)return false;
- return pushRow(REGISTRY_ROW,registry);
-}
-function findChurchByPastor(code,pin){return registry?registry.churches.find(c=>c.code===code&&c.pin===pin):null}
-function findChurchByCode(churchCode){return registry?registry.churches.find(c=>c.churchCode===churchCode):null}
-async function openChurch(church){
- linkChurch=church;linkChurchSlug=churchSlug(church);linkChurchState='found';
- churchCtx={churchId:church.id,churchCode:church.churchCode,linkSlug:linkChurchSlug,churchName:church.churchName,city:church.city,country:church.country,pastorName:church.pastorName};
- try{localStorage.setItem(CTX_KEY,JSON.stringify(churchCtx))}catch(e){}
- try{history.replaceState(null,'',churchLink(church))}catch(e){}
- applyChurchIdentity(church);
- ROW_ID='ajf-church-'+church.id;
- const pulled=await pullRow(ROW_ID);
- if(!pulled.ok)return false;
- if(pulled.data){db=normalize(pulled.data)}
- else{db=seed()}
+function buildChurchSeed(meta,pastorCred){
+ const data=seed();
  const now=nowISO();
- // هوية الكنيسة والراعي من سجل المؤسس وحده؛ الراعي لا يغيّرها
- db.settings=Object.assign({},db.settings,{churchName:church.churchName,country:church.country,city:church.city,_u:now});
- if(!db.pastor)db.pastor={name:church.pastorName,code:church.code,pin:church.pin,joinedAt:now,lastLogin:null,lastSeen:null,presenceAt:null,notifSeenAt:now,_u:now};
- else{db.pastor.name=church.pastorName;db.pastor.code=church.code;db.pastor.pin=church.pin}
- db.session=null;persist();
+ data.settings=Object.assign({},data.settings,{churchName:meta.churchName||'',country:meta.country||'',city:meta.city||'',churchCode:meta.churchCode||'',churchId:meta.id,_u:now});
+ data.pastor={name:meta.pastorName||'',code:meta.code,pinHash:pastorCred.pinHash,pinSalt:pastorCred.pinSalt,joinedAt:null,lastLogin:null,lastSeen:null,presenceAt:null,notifSeenAt:null,_u:now};
+ delete data.session;
+ return data;
+}
+async function loadRegistry(cred){
+ cred=cred||founderCred;
+ if(!cred)return {ok:false,reason:'no-credentials',detail:'جلسة المؤسس غير مفتوحة.'};
+ const res=await gateway({action:'registry-read',rowId:REGISTRY_ROW,code:cred.code,pin:cred.pin});
+ if(!res.ok)return res;
+ registry=normalizeRegistry(res.data);
+ founderExists=true;
+ // ترحيل الرموز الواضحة القديمة عند التحميل وقبل أي كتابة: مؤسس السجل
+ // يُجزَّأ، ورمز راعٍ قديم في السجل يُجزَّأ إلى صف كنيسته (إنشاء لصف غير
+ // موجود فقط) ثم يُحذف من السجل نهائيًا فلا يبقى عند المؤسس.
+ let migrated=false,pending=false;
+ if(registry.founder&&await migratePersonPin(registry.founder))migrated=true;
+ for(const c of registry.churches){
+  if(c.pin||c.pinHash){
+   const pastorCred=c.pin?await makePinCredential(String(c.pin)):{pinHash:c.pinHash,pinSalt:c.pinSalt};
+   const created=await gateway({action:'create',rowId:'ajf-church-'+c.id,code:cred.code,pin:cred.pin,data:buildChurchSeed(c,pastorCred)});
+   if(created.ok||created.reason==='row-exists'){
+    delete c.pin;delete c.pinHash;delete c.pinSalt;migrated=true;
+   }else pending=true;
+  }
+ }
+ registryMigrationPending=pending;
+ if(migrated&&!pending){
+  const saved=await saveRegistry(cred);
+  if(!saved)registryMigrationPending=true;
+ }
+ return {ok:true,data:registry,migrated:migrated,pending:registryMigrationPending};
+}
+async function saveRegistry(cred){
+ cred=cred||founderCred;
+ if(!registry||!cred)return false;
+ // لا كتابة سجل فيها رمز واضح أو تجزئة رمز راعٍ أبدًا
+ if(hasPlainPinClient(registry))return false;
+ if(registry.churches.some(c=>c.pinHash||c.pinSalt))return false;
+ const res=await gateway({action:'registry-write',rowId:REGISTRY_ROW,code:cred.code,pin:cred.pin,data:registry});
+ return res.ok;
+}
+function setChurchContext(meta){
+ linkChurch=meta;linkChurchSlug=churchSlug(meta);linkChurchState='found';
+ churchCtx={churchId:meta.id,churchCode:meta.churchCode||'',linkSlug:linkChurchSlug,churchName:meta.churchName,city:meta.city,country:meta.country,pastorName:meta.pastorName};
+ try{localStorage.setItem(CTX_KEY,JSON.stringify(churchCtx))}catch(e){}
+ try{history.replaceState(null,'',churchLink(meta))}catch(e){}
+ applyChurchIdentity(meta);
+ ROW_ID='ajf-church-'+meta.id;
+}
+async function openChurch(meta,cred,role){
+ setChurchContext(meta);
+ const res=await gateway({action:'read',rowId:ROW_ID,code:cred.code,pin:cred.pin,role:role});
+ if(!res.ok){ROW_ID=null;return res}
+ const data=res.data;
+ const migrated=await migrateDbPins(data); // ترحيل قبل أي كتابة أو حفظ محلي
+ db=normalize(data);
+ const now=nowISO();
+ // هوية الكنيسة الوصفية من سجل المؤسس؛ رمز الراعي لا يُمس ولا يُستبدل من السجل
+ db.settings=Object.assign({},db.settings,{churchName:meta.churchName,country:meta.country,city:meta.city,churchCode:meta.churchCode||db.settings.churchCode||'',churchId:meta.id,_u:now});
+ let member=null;
+ if(role==='pastor'){
+  if(db.pastor)db.pastor.name=meta.pastorName;
+ }else{
+  member=db.members.find(x=>String(x.code)===String(cred.code))||null;
+  if(!member){ROW_ID=null;return {ok:false,reason:'bad-credentials',detail:'رقم التعريف أو الرمز غير صحيح في هذه الكنيسة.'}}
+ }
+ sessionCred={code:String(cred.code),pin:String(cred.pin),role:role};
+ db.session=role==='pastor'?{type:'pastor'}:{type:'member',id:member.id};
+ persist();
+ if(migrated)await save(); // إعادة كتابة مجزّأة فورًا حتى لا يبقى رمز واضح على الخادم
+ return {ok:true,migrated:migrated,member:member};
+}
+// دخول محلي عند انقطاع الاتصال فقط: بيانات هذا الجهاز المحفوظة أصلًا، بعد
+// التحقق من الرمز مقابل تجزئته المحلية. لا رجوع لقراءة anon أبدًا.
+async function tryOfflineLocalLogin(meta,code,pin,role){
+ if(!db||!db.settings||String(db.settings.churchId||'')!==String(meta.id))return false;
+ let member=null;
+ if(role==='pastor'){
+  if(!db.pastor||String(db.pastor.code)!==String(code)||!(await verifyPersonPin(db.pastor,pin)))return false;
+ }else{
+  member=db.members.find(x=>String(x.code)===String(code))||null;
+  if(!member||!(await verifyPersonPin(member,pin)))return false;
+ }
+ setChurchContext(meta);
+ sessionCred={code:String(code),pin:String(pin),role:role};
+ db.session=role==='pastor'?{type:'pastor'}:{type:'member',id:member.id};
+ persist();
  return true;
 }
 function closeChurch(){
  // الخروج أو فشل الدخول لا يحوّل رابط الكنيسة الخاص إلى الرابط العام
  if(!linkChurch&&churchCtx&&churchCtx.churchName)linkChurch={id:churchCtx.churchId,churchCode:churchCtx.churchCode,linkSlug:churchCtx.linkSlug,churchName:churchCtx.churchName,city:churchCtx.city,country:churchCtx.country,pastorName:churchCtx.pastorName,active:true};
  if(linkChurch){linkChurchSlug=churchSlug(linkChurch);linkChurchState='found';applyChurchIdentity(linkChurch)}
- churchCtx=null;ROW_ID=null;
+ churchCtx=null;ROW_ID=null;sessionCred=null;memberPinTransient={};
  try{localStorage.removeItem(CTX_KEY)}catch(e){}
  db=seed();db.session=null;persist();
 }
+function handleSessionForbidden(){
+ // تغيّر الرمز أو أُوقف الحساب: تُغلق الجلسة وتُطلب إعادة الدخول بالرمز الحالي
+ sessionCred=null;dirty=false;
+ closeChurch();authGate=null;stack=[{screen:'home'}];render();
+ toast('انتهت الجلسة: تغيّر رمزك أو أُوقفت الكنيسة. ادخل مجددًا برمزك الحالي.','err');
+}
 /* ---------- المزامنة والدمج ---------- */
 async function pullRemote(){
- if(!ROW_ID)return {ok:false,data:null};
- try{
-  const r=await fetch(SB_URL+'/rest/v1/app_state?id=eq.'+ROW_ID+'&select=data',{headers:sbHeaders()});
-  if(!r.ok)return {ok:false,data:null};
-  const rows=await r.json();
-  return {ok:true,data:rows.length?normalize(rows[0].data):null};
- }catch(e){return {ok:false,data:null}}
+ if(!ROW_ID||!sessionCred)return {ok:false,data:null,reason:'no-session'};
+ const res=await gateway({action:'read',rowId:ROW_ID,code:sessionCred.code,pin:sessionCred.pin,role:sessionCred.role});
+ if(!res.ok)return {ok:false,data:null,reason:res.reason,detail:res.detail};
+ const migrated=await migrateDbPins(res.data); // قبل الدمج والحفظ المحلي
+ return {ok:true,data:normalize(res.data),migrated:migrated};
 }
 function laterISO(a,b){if(!a)return b||null;if(!b)return a;return new Date(a)>new Date(b)?a:b}
 function earlierISO(a,b){if(!a)return b||null;if(!b)return a;return new Date(a)<new Date(b)?a:b}
@@ -1250,33 +1513,44 @@ function mergeInto(remote){
  persist();
 }
 let pushPending=false,dirty=false,retryDelay=3000;
-async function pushRemote(skipPull){
- if(!ROW_ID)return false;
+async function pushRemote(skipPull,credOverride){
+ const cred=credOverride||sessionCred;
+ if(!ROW_ID||!cred)return false;
  if(pushPending){dirty=true;return false}
  pushPending=true;
  try{
   if(!skipPull){
    const pulled=await pullRemote();
-   if(!pulled.ok)throw new Error('pull failed');
+   if(!pulled.ok){
+    if(pulled.reason==='bad-credentials'||pulled.reason==='church-inactive'||pulled.reason==='founder-isolated'){pushPending=false;handleSessionForbidden();return false}
+    throw new Error('pull failed');
+   }
    if(pulled.data)mergeInto(pulled.data);
   }
-  const data=Object.assign({},db);delete data.session;
-  const r=await fetch(SB_URL+'/rest/v1/app_state',{method:'POST',headers:sbHeaders({'Prefer':'resolution=merge-duplicates'}),body:JSON.stringify({id:ROW_ID,data:data,updated_at:nowISO()})});
-  if(!r.ok)throw new Error('push '+r.status);
+  await migrateDbPins(db); // لا كتابة فيها رمز واضح أبدًا
+  const data=stripPlainPins(JSON.parse(JSON.stringify(db)));delete data.session;
+  const res=await gateway({action:'write',rowId:ROW_ID,code:cred.code,pin:cred.pin,role:cred.role,data:data});
+  if(!res.ok){
+   if(res.reason==='bad-credentials'||res.reason==='church-inactive'||res.reason==='founder-isolated'){pushPending=false;handleSessionForbidden();return false}
+   throw new Error('push '+(res.reason||res.status));
+  }
   dirty=false;retryDelay=3000;persist();return true;
  }catch(e){dirty=true;return false}
  finally{
   pushPending=false;
-  if(dirty){const d=retryDelay;retryDelay=Math.min(retryDelay*2,30000);setTimeout(()=>{if(dirty)pushRemote()},d)}
+  if(dirty&&sessionCred){const d=retryDelay;retryDelay=Math.min(retryDelay*2,30000);setTimeout(()=>{if(dirty&&sessionCred)pushRemote()},d)}
  }
 }
-function save(skipPull){db._rev=(db._rev||0)+1;dirty=true;persist();return pushRemote(skipPull)}
+function save(skipPull,credOverride){db._rev=(db._rev||0)+1;dirty=true;persist();return pushRemote(skipPull,credOverride)}
 async function syncFromRemote(){
- if(pushPending)return {ok:false};
+ if(!ROW_ID||!sessionCred||pushPending)return {ok:false};
  const pulled=await pullRemote();
- if(!pulled.ok)return pulled;
+ if(!pulled.ok){
+  if(pulled.reason==='bad-credentials'||pulled.reason==='church-inactive'||pulled.reason==='founder-isolated')handleSessionForbidden();
+  return pulled;
+ }
  if(pulled.data)mergeInto(pulled.data);
- else if(db.pastor||db.members.length){dirty=true;pushRemote(true)}
+ if(pulled.migrated)dirty=true; // إعادة كتابة مجزّأة لحذف الرمز الواضح من الخادم
  if(dirty&&!pushPending)pushRemote();
  // لا نعيد الرسم أثناء فتح قائمة منسدلة حتى لا تنغلق بوجه المستخدم
  const ae=document.activeElement;
@@ -1311,15 +1585,13 @@ async function guard(key,btn,fn){
  try{await fn()}finally{busyActions.delete(key);setBusy(btn,false)}
 }
 function me(){
- if(!db.session)return null;
+ if(!db.session||!sessionCred)return null;
  if(db.session.type==='pastor'){
-  if(!db.pastor)return null;
-  if(db.session.pin!==undefined&&db.session.pin!==db.pastor.pin)return null;
+  if(sessionCred.role!=='pastor'||!db.pastor||String(db.pastor.code)!==String(sessionCred.code))return null;
   return db.pastor;
  }
  const m=db.members.find(x=>x.id===db.session.id);
- if(!m)return null;
- if(db.session.pin!==undefined&&db.session.pin!==m.pin)return null;
+ if(!m||sessionCred.role!=='member'||String(m.code)!==String(sessionCred.code))return null;
  return m;
 }
 function isPastor(){return !!(db.session&&db.session.type==='pastor'&&me())}
@@ -1427,10 +1699,9 @@ function respBadge(resp){
 /* ---------- الرسم ---------- */
 function captureInputs(){
  const vals={};
- document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{if(el.type!=='file')vals[el.id]=el.value});
+ document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{if(el.type!=='file'&&el.type!=='password')vals[el.id]=el.value});
  document.querySelectorAll('#app input.mSvc').forEach(el=>{vals['svc:'+el.value]=el.checked});
  if(vals.pCode&&!vals.loginCode)vals.loginCode=vals.pCode;
- if(vals.pPin&&!vals.loginPin)vals.loginPin=vals.pPin;
  const ae=document.activeElement;
  const focus=(ae&&ae.id&&document.getElementById('app').contains(ae))
   ?{id:ae.id,start:typeof ae.selectionStart==='number'?ae.selectionStart:null,end:typeof ae.selectionEnd==='number'?ae.selectionEnd:null}:null;
@@ -1440,7 +1711,7 @@ function restoreInputs(saved){
  if(!saved)return;
  const vals=saved.vals;
  document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{
-  if(el.type!=='file'&&vals[el.id]!==undefined&&vals[el.id]!==''){try{el.value=vals[el.id]}catch(e){}}
+  if(el.type!=='file'&&el.type!=='password'&&vals[el.id]!==undefined&&vals[el.id]!==''){try{el.value=vals[el.id]}catch(e){}}
  });
  document.querySelectorAll('#app input.mSvc').forEach(el=>{if(vals['svc:'+el.value]!==undefined)el.checked=vals['svc:'+el.value]});
  if(saved.focus){
@@ -1455,7 +1726,7 @@ function render(preserve){
  const savedInputs=preserve?captureInputs():null;
  const app=document.getElementById('app');const top=document.getElementById('topbar');const navEl=document.getElementById('bottomnav');
  const m=me();
- if(founderSession&&!m){
+ if(founderSession&&founderCred&&!m){
   top.innerHTML=`<div class="brand">${logoHTML(76,'headerLogo')}<div><div class="title">عند قدمي يسوع</div><div class="sub">المؤسس: الأخ ${FOUNDER_NAME}</div><div class="versionStamp">${versionStamp()}</div></div></div>`;
   navEl.innerHTML='';
   app.innerHTML=appUpdatePanelHTML()+founderHTML()+versionFooterHTML();
@@ -1464,7 +1735,7 @@ function render(preserve){
  if(!m){
   if(db.session){db.session=null;persist()}
   top.innerHTML='';navEl.innerHTML='';
-  app.innerHTML=(!authGate?gateHTML():authGate==='founder'?(registry&&registry.founder?loginHTML('founder'):setupHTML()):loginHTML(authGate))+appUpdatePanelHTML()+versionFooterHTML();
+  app.innerHTML=(!authGate?gateHTML():authGate==='founder'?(founderExists===false?setupHTML():loginHTML('founder')):loginHTML(authGate))+appUpdatePanelHTML()+versionFooterHTML();
   bindAuth();bindAppUpdate();restoreInputs(savedInputs);return;
  }
  const cur=stack[stack.length-1];
@@ -1508,31 +1779,192 @@ function contactHTML(){return `<h2>تواصل معنا</h2><div class="card">
 <p class="contactPhone" dir="ltr">${FOUNDER_PHONE}</p>
 <div class="row"><a class="primary contactBtn" href="tel:${FOUNDER_PHONE}">اتصال</a><a class="primary contactBtn" href="https://wa.me/${FOUNDER_PHONE.replace('+','')}" target="_blank" rel="noopener">واتساب</a></div>
 <p class="note">هذا القسم يظهر للرعاة فقط.</p></div>`}
+function backupHTML(prefix){
+ const isFounderScreen=prefix==='f';
+ const state=restoreState&&restoreState.prefix===prefix?restoreState:null;
+ const report=restoreReport&&restoreReport.prefix===prefix?restoreReport:null;
+ return `<div class="card backupCard"><h3>نسخة احتياطية كاملة</h3>
+ <p class="note">ملف النسخة الاحتياطية مع كلمة سرّه مفتاح طوارئ كامل لبيانات التطبيق كلها، فاحفظهما منفصلين وبعيدًا عن بعضهما. هذا استثناء مقصود للطوارئ عن عزل المؤسس اليومي عن بيانات الكنائس؛ لا يُستعمل إلا عند تسجيل الخروج أو وجود ثغرة.</p>
+ ${isFounderScreen?`<label>كلمة سر ملف النسخة الاحتياطية (8 خانات على الأقل، لا تُحفظ)<input id="fBackupPass" type="password" maxlength="100" autocomplete="new-password"></label>
+ <label>تأكيد كلمة سر الملف<input id="fBackupPass2" type="password" maxlength="100" autocomplete="new-password"></label>
+ <p class="err" id="fBackupErr" role="alert"></p>
+ <button class="primary" id="backupExportBtn">تنزيل نسخة احتياطية كاملة مشفّرة</button>
+ <p class="note">يضم الملف سجل المؤسس وبيانات الكنائس كاملة مع التاريخ وبصمة «${versionStamp()}»، ويُشفَّر على جهازك فقط AES-GCM بمفتاح PBKDF2 من كلمة السر التي تختارها الآن.</p>`:''}
+ <h3>استعادة من ملف</h3>
+ ${isFounderScreen?'':`<label>رقم تعريف المؤسس<input id="aRestoreCode" inputmode="numeric" maxlength="20" autocomplete="username"></label>
+ <label>رمز المؤسس<input id="aRestorePin" type="password" maxlength="30" autocomplete="current-password"></label>`}
+ <label>ملف النسخة الاحتياطية<input id="${prefix}RestoreFile" type="file" accept=".json,application/json"></label>
+ <label>كلمة سر الملف<input id="${prefix}RestorePass" type="password" maxlength="100" autocomplete="current-password"></label>
+ <p class="err" id="${prefix}RestoreErr" role="alert"></p>
+ <button class="primary" id="${prefix}RestoreCheckBtn">فحص الملف وفك تشفيره</button>
+ ${state?`<div class="restoreSummary"><b>ملخص النسخة الاحتياطية</b>
+ <div class="sub">تاريخ النسخة: ${fmtDate(state.summary.exportedAt)} · البصمة: ${esc(state.summary.stamp||versionStamp())}</div>
+ <div class="sub">الكنائس: ${state.summary.churchCount}${state.summary.churchNames.length?' — '+state.summary.churchNames.map(esc).join('، '):''}</div>
+ <p class="err">الاستعادة تكتب فوق بيانات التطبيق الحالية صفًا صفًا. لا تنفّذها إلا إن كنت متأكدًا.</p>
+ <div class="row"><button class="danger" id="${prefix}RestoreConfirmBtn">تأكيد صريح: تنفيذ الاستعادة الآن</button>
+ <button class="small" id="${prefix}RestoreCancelBtn">إلغاء بلا أي تغيير</button></div></div>`:''}
+ ${report?`<div class="restoreReport"><b>تقرير الاستعادة</b>${report.lines.map(l=>`<div class="sub">${esc(l)}</div>`).join('')}</div>`:''}
+ </div>`;
+}
+async function readBackupFile(file){
+ if(file.text)return file.text();
+ return new Promise((resolve,reject)=>{
+  const reader=new FileReader();
+  reader.onload=()=>resolve(String(reader.result||''));
+  reader.onerror=()=>reject(new Error('تعذّرت قراءة الملف.'));
+  reader.readAsText(file);
+ });
+}
+function bindBackup(prefix){
+ const exportBtn=document.getElementById('backupExportBtn');
+ if(exportBtn)exportBtn.onclick=()=>guard('backupExport',exportBtn,async()=>{
+  const pass=document.getElementById('fBackupPass').value;
+  const pass2=document.getElementById('fBackupPass2').value;
+  const err=document.getElementById('fBackupErr');
+  if(pass.length<8){err.textContent='كلمة سر الملف قصيرة، اختر 8 خانات على الأقل.';return}
+  if(pass!==pass2){err.textContent='كلمة سر الملف وتأكيدها غير متطابقتين.';return}
+  if(!founderCred){err.textContent='جلسة المؤسس غير مفتوحة.';return}
+  const res=await gateway({action:'backup-export',code:founderCred.code,pin:founderCred.pin});
+  if(!res.ok){err.textContent=res.detail||'تعذّر جلب بيانات النسخة الاحتياطية.';return}
+  const payload={kind:'at-jesus-feet-churches-backup-data',version:1,appVersion:APP_VERSION,
+   stamp:versionStamp(),exportedAt:nowISO(),registry:res.registry,churches:res.churches};
+  const envelope=await encryptBackupPayload(payload,pass);
+  const blob=new Blob([JSON.stringify(envelope)],{type:'application/json'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url;a.download='at-jesus-feet-churches-backup-'+new Date().toISOString().slice(0,10)+'.json';
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),4000);
+  document.getElementById('fBackupPass').value='';document.getElementById('fBackupPass2').value='';
+  toast('نُزّلت النسخة الاحتياطية الكاملة المشفّرة. احفظ الملف وكلمة سرّه منفصلين وبعيدًا عن بعضهما.');
+ });
+ const checkBtn=document.getElementById(prefix+'RestoreCheckBtn');
+ if(checkBtn)checkBtn.onclick=()=>guard('restoreCheck'+prefix,checkBtn,async()=>{
+  const err=document.getElementById(prefix+'RestoreErr');
+  const fileEl=document.getElementById(prefix+'RestoreFile');
+  const file=fileEl&&fileEl.files&&fileEl.files[0];
+  const pass=document.getElementById(prefix+'RestorePass').value;
+  let cred=founderCred;
+  if(prefix!=='f'){
+   const code=document.getElementById('aRestoreCode').value.trim();
+   const pin=document.getElementById('aRestorePin').value.trim();
+   if(!code||!pin){err.textContent='أدخل رقم تعريف المؤسس ورمزه للاستعادة الطارئة.';return}
+   cred={code:code,pin:pin};
+  }
+  if(!file){err.textContent='اختر ملف النسخة الاحتياطية أولًا.';return}
+  if(!pass){err.textContent='أدخل كلمة سر الملف.';return}
+  let payload;
+  try{
+   const envelope=JSON.parse(await readBackupFile(file));
+   payload=await decryptBackupEnvelope(envelope,pass);
+  }catch(e){
+   restoreState=null;
+   err.textContent=(e&&e.message)?e.message:'كلمة سر الملف غير صحيحة أو الملف تالف؛ لم يتغير أي شيء.';
+   return;
+  }
+  // ترحيل أي رموز واضحة في نسخة قديمة قبل أي كتابة، وحذفها من السجل
+  await migratePersonPin(payload.registry.founder);
+  for(const c of payload.registry.churches){
+   if(c.pin||c.pinHash){
+    const row=payload.churches.find(r=>r.churchId===c.id);
+    if(row&&!row.data&&c.pin){
+     row.data=buildChurchSeed(c,await makePinCredential(String(c.pin)));
+    }
+    delete c.pin;delete c.pinHash;delete c.pinSalt;
+   }
+  }
+  for(const row of payload.churches){if(row.data)await migrateDbPins(row.data)}
+  restoreState={prefix:prefix,payload:payload,cred:cred,summary:{
+   exportedAt:payload.exportedAt||null,stamp:payload.stamp||'',
+   churchCount:payload.registry.churches.length,
+   churchNames:payload.registry.churches.map(c=>c.churchName||'')}};
+  restoreReport=null;
+  render(true);
+  toast('فُك تشفير الملف بنجاح. راجع الملخص ثم أكّد صراحة إن أردت الاستعادة.');
+ });
+ const cancelBtn=document.getElementById(prefix+'RestoreCancelBtn');
+ if(cancelBtn)cancelBtn.onclick=()=>{restoreState=null;render(true);toast('أُلغيت الاستعادة بلا أي تغيير.')};
+ const confirmBtn=document.getElementById(prefix+'RestoreConfirmBtn');
+ if(confirmBtn)confirmBtn.onclick=()=>guard('restoreConfirm'+prefix,confirmBtn,async()=>{
+  if(!restoreState||restoreState.prefix!==prefix)return;
+  const state=restoreState;
+  if(!confirm('تأكيد صريح: استعادة النسخة الاحتياطية بتاريخ '+fmtDate(state.summary.exportedAt)+' وكتابتها فوق بيانات التطبيق الحالية صفًا صفًا؟'))return;
+  const lines=[];
+  const regRes=await gateway({action:'restore',rowId:REGISTRY_ROW,code:state.cred.code,pin:state.cred.pin,data:state.payload.registry});
+  lines.push(regRes.ok?'✓ سجل المؤسس: استُعيد.':'✗ سجل المؤسس: فشل — '+(regRes.detail||regRes.reason));
+  if(regRes.ok){
+   for(const row of state.payload.churches){
+    const entry=state.payload.registry.churches.find(c=>c.id===row.churchId);
+    const label='كنيسة «'+(entry?entry.churchName:row.churchId)+'»';
+    if(!row.data){lines.push('— '+label+': لا بيانات صف في النسخة، تُركت كما هي.');continue}
+    const res=await gateway({action:'restore',rowId:row.rowId,code:state.cred.code,pin:state.cred.pin,data:row.data});
+    lines.push(res.ok?'✓ '+label+': استُعيدت.':'✗ '+label+': فشلت — '+(res.detail||res.reason));
+   }
+  }else{
+   lines.push('توقفت الاستعادة: لا تُكتب صفوف الكنائس قبل نجاح سجل المؤسس.');
+  }
+  restoreState=null;
+  restoreReport={prefix:prefix,lines:lines};
+  if(regRes.ok&&founderSession&&founderCred){
+   const loaded=await loadRegistry(founderCred);
+   if(!loaded.ok){
+    // رمز المؤسس في النسخة المستعادة مختلف عن الحالي: خروج وطلب دخول به
+    founderSession=false;founderCred=null;registry=null;authGate='founder';
+    restoreReport={prefix:'a',lines:lines.concat(['سجّل دخول المؤسس الآن برمزه كما كان وقت النسخة الاحتياطية.'])};
+    render();toast('تمت الاستعادة. ادخل برمز المؤسس كما كان وقت النسخة الاحتياطية.','warn');return;
+   }
+  }
+  render(true);
+  toast(regRes.ok?'انتهت الاستعادة، راجع تقرير كل صف.':'فشلت الاستعادة، راجع التقرير.',regRes.ok?'ok':'err');
+ });
+}
 function founderHTML(){
  const churches=registry?registry.churches:[];
  return `<h2>كنائس التطبيق (${churches.length})</h2>
- <p class="note">أنت المؤسس، ورمزك الخاص بك وحدك لا يُعطى لأي راعٍ. خيار «مشاركة التطبيق» يظهر عندك وحدك؛ وحين تختاره تحدد البلد والمدينة واسم الكنيسة واسم الراعي وتعطيه رقم تعريف ورمزًا شخصيًا مربوطًا به وبكنيسته ورابطها الخاص، فلا يعمل لغيره ولا لكنيسة أخرى.</p>
+ <div class="card isolationNotice"><b>بيانات كل كنيسة مغلقة عليك بعد تسليمها لراعيها.</b>
+ <p class="note">أنت تنشئ الكنيسة وتعدّل بياناتها الوصفية وتوقفها أو تحذفها فقط؛ لا زر فتح أو دخول إلى بيانات كنيسة، ولا عرض لرمز راعٍ، ولا دخول كراعٍ، ولا إعادة ضبط لرمز راعٍ بعد التسليم — الراعي يغيّر رمزه بنفسه من داخل كنيسته. رمز الراعي الذي تحدده عند إنشاء الكنيسة يظهر مرة واحدة فقط في رسالة دعوته، ثم لا يظهر لك بعدها أبدًا.</p>
+ ${registryMigrationPending?'<p class="err">ترحيل حماية رموز قديمة لم يكتمل بعد لتعذر الوصول إلى الوسيط؛ سيُعاد تلقائيًا عند تحميل السجل مجددًا، ولا تُكتب بيانات برموز واضحة.</p>':''}</div>
+ <p class="note">رمزك الخاص بك وحدك لا يُعطى لأي راعٍ. خيار «مشاركة التطبيق» يظهر عندك وحدك؛ وحين تختاره تحدد البلد والمدينة واسم الكنيسة واسم الراعي وتعطيه رقم تعريف ورمزًا شخصيًا مربوطًا به وبكنيسته ورابطها الخاص، فلا يعمل لغيره ولا لكنيسة أخرى.</p>
+ ${pendingPastorInvite?`<div class="card gold-bg"><h3>رسالة دعوة الراعي — تظهر مرة واحدة فقط</h3>
+ <p class="note">انسخها الآن وأرسلها إلى الراعي؛ فيها رمزه الذي لن يظهر لك بعد إغلاقها أبدًا.</p>
+ <textarea id="pendingInviteText" rows="12" readonly>${esc(pendingPastorInvite.text)}</textarea>
+ <div class="row"><button class="primary" id="copyPendingInviteBtn">نسخ رسالة الراعي</button>
+ <button class="danger small" id="closePendingInviteBtn">أغلقها نهائيًا</button></div></div>`:''}
  <button class="primary" id="shareAppBtn">مشاركة التطبيق</button>
  ${showShareAppForm?`<div class="card"><h3>مشاركة التطبيق مع راعٍ جديد</h3>
- <p class="note">حدّد البلد والمدينة واسم الكنيسة واسم الراعي، وأعطه رقم تعريف ورمزًا شخصيًا ورابط كنيسته الخاص.</p>
+ <p class="note">حدّد البلد والمدينة واسم الكنيسة واسم الراعي، وأعطه رقم تعريف ورمزًا شخصيًا ورابط كنيسته الخاص. الرمز يُجزَّأ فورًا ويظهر مرة واحدة في رسالة الدعوة فقط.</p>
  <label>البلد<input id="chCountry" maxlength="60"></label>
  <label>المدينة<input id="chCity" maxlength="60"></label>
  <label>اسم الكنيسة<input id="chName" maxlength="80"></label>
  <label>اسم الراعي<input id="chPastor" maxlength="60"></label>
  <label>رقم تعريف الراعي<input id="chCode" inputmode="numeric" maxlength="20"></label>
- <label>رمز الراعي<input id="chPin" maxlength="30"></label>
+ <label>رمز الراعي<input id="chPin" type="password" maxlength="30" autocomplete="new-password"></label>
  <label>رابط الكنيسة الخاص (حروف إنجليزية وأرقام وشرطة)<input id="chSlug" maxlength="40" dir="ltr" placeholder="مثال: kafrbo"></label>
  <p class="note">سيظهر الرابط هكذا: ${esc(appLink())}?church=<span dir="ltr">kafrbo</span>، ومشاركة الراعي تكون لهذا الرابط فقط لا للرابط العام.</p>
  <p class="err" id="chErr" role="alert"></p>
  <button class="primary" id="addChurchBtn">إنشاء الكنيسة وإعطاء الراعي رقمه ورمزه</button></div>`:''}
  ${churches.map(c=>`<div class="card"><div class="row"><b>${esc(c.churchName)}</b><span class="badge ${c.active?'green':'gray'}">${c.active?'مفعّلة':'موقوفة'}</span></div>
  <div class="sub">${esc(c.city)}، ${esc(c.country)} · الراعي: ${esc(c.pastorName)}</div>
- <div class="sub">رمز الكنيسة للأعضاء: ${esc(c.churchCode)} · رقم تعريف الراعي: ${esc(c.code)} · رمز الراعي: ${esc(c.pin)}</div>
+ <div class="sub">رمز الكنيسة للأعضاء: ${esc(c.churchCode)} · رقم تعريف الراعي: ${esc(c.code)} · رمز الراعي: لا يظهر بعد التسليم</div>
  <div class="sub">رابط الكنيسة الخاص: <span dir="ltr">${esc(churchLink(c))}</span></div>
- <div class="row"><button class="small" data-ch-invite="${c.id}">نسخ رسالة الراعي</button>
+ <div class="row">
  <button class="small" data-ch-link="${c.id}">نسخ رابط الكنيسة</button>
+ <button class="small" data-ch-edit="${c.id}">تعديل البيانات الوصفية</button>
+ ${pendingChurchSeeds[c.id]?`<button class="small" data-ch-finish="${c.id}">إتمام إنشاء صف الكنيسة</button>`:''}
  <button class="small" data-ch-toggle="${c.id}">${c.active?'إيقاف':'تفعيل'}</button>
- <button class="danger small" data-ch-del="${c.id}">حذف</button></div></div>`).join('')||'<p class="empty">لا كنائس بعد.</p>'}
+ <button class="danger small" data-ch-del="${c.id}">حذف</button></div>
+ ${editChurchId===c.id?`<div class="editChurchForm"><h3>تعديل بيانات «${esc(c.churchName)}» الوصفية</h3>
+ <label>البلد<input id="editCountry" maxlength="60" value="${esc(c.country)}"></label>
+ <label>المدينة<input id="editCity" maxlength="60" value="${esc(c.city)}"></label>
+ <label>اسم الكنيسة<input id="editName" maxlength="80" value="${esc(c.churchName)}"></label>
+ <label>اسم الراعي<input id="editPastor" maxlength="60" value="${esc(c.pastorName)}"></label>
+ <label>رابط الكنيسة الخاص<input id="editSlug" maxlength="40" dir="ltr" value="${esc(c.linkSlug)}"></label>
+ <p class="note">لا يتضمن التعديل رمز الراعي ولا بيانات الكنيسة الداخلية؛ تغيير اسم الراعي أو الرابط يغيّر ما يدخل به الراعي بعدها.</p>
+ <p class="err" id="editChurchErr" role="alert"></p>
+ <div class="row"><button class="primary" id="saveChurchEditBtn">حفظ البيانات الوصفية</button>
+ <button class="small" id="cancelChurchEditBtn">إلغاء</button></div></div>`:''}
+ </div>`).join('')||'<p class="empty">لا كنائس بعد.</p>'}
+ ${backupHTML('f')}
  <div class="card"><h3>رمز المؤسس الخاص</h3>
  <p class="note">لصموئيل سمعان المؤسس رمز خاص به وحده، لا يظهر للرعاة ولا للأعضاء ولا يُرسل مع أي دعوة.</p>
  <div class="sub">رقم تعريف المؤسس: ${esc(registry&&registry.founder?registry.founder.code:'')}</div>
@@ -1543,13 +1975,13 @@ function founderHTML(){
  ${contactHTML()}${themeHTML()}
  <button class="danger" id="founderLogoutBtn">تسجيل خروج المؤسس</button>`;
 }
-function pastorInviteText(c){
+function pastorInviteText(c,pin){
  const NL=String.fromCharCode(10);
  return ['أهلًا '+c.pastorName+'،',
  'أعطيك تطبيق «عند قدمي يسوع» لتنظيم خدمة '+c.churchName+' ('+c.city+'، '+c.country+')، لتعزيز التواصل بين الراعي وأعضاء فريق الخدمة.','',
   'رابط كنيستك الخاص:',churchLink(c),'',
- 'نوع الدخول: دخول الراعي','اسم الراعي كما هو: '+c.pastorName,'رقم التعريف: '+c.code,'رمز الراعي: '+c.pin,'رمز الكنيسة للأعضاء: '+c.churchCode,'',
- 'هذا الرمز مربوط باسمك وبكنيستك وبرابطها الخاص، ولا يعمل لغيرك ولا لكنيسة أخرى. شارك رابط كنيستك فقط مع أعضاء فريق خدمتك، لا الرابط العام.','',
+ 'نوع الدخول: دخول الراعي','اسم الراعي كما هو: '+c.pastorName,'رقم التعريف: '+c.code,'رمز الراعي: '+pin,'رمز الكنيسة للأعضاء: '+c.churchCode,'',
+ 'هذا الرمز مربوط باسمك وبكنيستك وبرابطها الخاص، ولا يعمل لغيرك ولا لكنيسة أخرى. شارك رابط كنيستك فقط مع أعضاء فريق خدمتك، لا الرابط العام. بعد دخولك تقدر تغيير رمزك بنفسك من الإعدادات، فلا يقدر المؤسس رؤيته ولا إعادة ضبطه بعد تسليمك الكنيسة.','',
  'من داخل التطبيق تضيف أعضاء فريق خدمتك وترسل لكل عضو رسالة دعوته.',
  'طلب التطبيق لكنيسة أخرى يتم من الأخ صموئيل سمعان: '+FOUNDER_PHONE,
  'الرمز خاص بك، لا تشاركه مع أحد.'].join(NL);
@@ -1562,7 +1994,11 @@ async function copyText(text,okMsg){
  }catch(e){toast('تعذّر النسخ التلقائي. انسخ البيانات يدويًا.','err');return false}
 }
 function bindFounder(){
- bindTheme();
+ bindTheme();bindBackup('f');
+ const copyInvite=document.getElementById('copyPendingInviteBtn');
+ if(copyInvite)copyInvite.onclick=()=>{if(pendingPastorInvite)copyText(pendingPastorInvite.text,'نُسخت رسالة الراعي، الصقها وأرسلها إليه الآن؛ لن تظهر مجددًا.')};
+ const closeInvite=document.getElementById('closePendingInviteBtn');
+ if(closeInvite)closeInvite.onclick=()=>{pendingPastorInvite=null;render();toast('أُغلقت رسالة الدعوة نهائيًا؛ رمز الراعي لا يظهر بعد الآن.')};
  const shareApp=document.getElementById('shareAppBtn');
  if(shareApp)shareApp.onclick=()=>{showShareAppForm=!showShareAppForm;render();if(showShareAppForm){const el=document.getElementById('chCountry');if(el)el.focus()}};
  const changeFounderPin=document.getElementById('changeFounderPinBtn');
@@ -1571,11 +2007,14 @@ function bindFounder(){
   const err=document.getElementById('founderPinErr');
   if(next.length<4){err.textContent='رمز المؤسس الجديد قصير، اختر 4 خانات على الأقل.';return}
   const loaded=await loadRegistry();
-  if(!loaded.ok){render(true);const e2=document.getElementById('founderPinErr');if(e2)e2.textContent='لا يوجد اتصال الآن.';return}
-  if(!registry.founder||registry.founder.pin!==cur){render(true);const e2=document.getElementById('founderPinErr');if(e2)e2.textContent='رمز المؤسس الحالي غير صحيح.';return}
-  const old=registry.founder.pin;registry.founder.pin=next;registry.founder._u=nowISO();
-  const ok=await saveRegistry();
-  if(!ok){registry.founder.pin=old;render(true);const e2=document.getElementById('founderPinErr');if(e2)e2.textContent='تعذّر الحفظ، تحقق من الاتصال.';return}
+  if(!loaded.ok){render(true);const e2=document.getElementById('founderPinErr');if(e2)e2.textContent=loaded.detail||'لا يوجد اتصال الآن.';return}
+  if(!registry.founder||!(await verifyPersonPin(registry.founder,cur))){render(true);const e2=document.getElementById('founderPinErr');if(e2)e2.textContent='رمز المؤسس الحالي غير صحيح.';return}
+  const oldHash=registry.founder.pinHash,oldSalt=registry.founder.pinSalt;
+  const cred=await makePinCredential(next);
+  registry.founder.pinHash=cred.pinHash;registry.founder.pinSalt=cred.pinSalt;registry.founder._u=nowISO();
+  const ok=await saveRegistry(founderCred);
+  if(!ok){registry.founder.pinHash=oldHash;registry.founder.pinSalt=oldSalt;render(true);const e2=document.getElementById('founderPinErr');if(e2)e2.textContent='تعذّر الحفظ، تحقق من الاتصال.';return}
+  if(founderCred)founderCred.pin=next;
   render();toast('تم تغيير رمز المؤسس الخاص بك وحدك.');
  });
  const add=document.getElementById('addChurchBtn');
@@ -1587,26 +2026,66 @@ function bindFounder(){
   if(!validChurchSlug(slug)){err.textContent='رابط الكنيسة غير صالح: 3 إلى 40 حرفًا إنجليزيًا صغيرًا أو رقمًا أو شرطة، ويبدأ وينتهي بحرف أو رقم.';return}
   if(pin.length<4){err.textContent='رمز الراعي قصير، اختر 4 خانات على الأقل.';return}
   const loaded=await loadRegistry();
-  if(!loaded.ok){render(true);const e2=document.getElementById('chErr');if(e2)e2.textContent='لا يوجد اتصال الآن.';return}
+  if(!loaded.ok){render(true);const e2=document.getElementById('chErr');if(e2)e2.textContent=loaded.detail||'لا يوجد اتصال الآن.';return}
   if(registry.churches.some(c=>c.code===code)){render(true);const e2=document.getElementById('chErr');if(e2)e2.textContent='رقم تعريف الراعي مستعمل لكنيسة أخرى. اختر رقمًا آخر.';return}
   if(registry.churches.some(c=>churchSlug(c)===slug)){render(true);const e2=document.getElementById('chErr');if(e2)e2.textContent='رابط الكنيسة مستعمل لكنيسة أخرى. اختر رابطًا آخر.';return}
   let churchCode='';do{churchCode='CH-'+Math.random().toString(36).slice(2,7).toUpperCase()}while(registry.churches.some(c=>c.churchCode===churchCode));
-  const church={id:uid(),country:country,city:city,churchName:name,pastorName:pastor,code:code,pin:pin,churchCode:churchCode,linkSlug:slug,active:true,createdAt:nowISO(),_u:nowISO()};
+  const pastorCred=await makePinCredential(pin); // يُجزَّأ فورًا؛ لا يُحفظ واضحًا ولا في السجل
+  const church={id:uid(),country:country,city:city,churchName:name,pastorName:pastor,code:code,churchCode:churchCode,linkSlug:slug,active:true,createdAt:nowISO(),_u:nowISO()};
   registry.churches.push(church);
   const ok=await saveRegistry();
   if(!ok){registry.churches=registry.churches.filter(c=>c.id!==church.id);toast('تعذّر الحفظ، تحقق من الاتصال.','err');render(true);return}
-  showShareAppForm=false;render();toast('أُنشئت كنيسة «'+name+'» وفُعّلت. انسخ رسالة الراعي وأرسلها إليه.');
+  const seedData=buildChurchSeed(church,pastorCred);
+  const created=await gateway({action:'create',rowId:'ajf-church-'+church.id,code:founderCred.code,pin:founderCred.pin,data:seedData});
+  if(!created.ok){
+   pendingChurchSeeds[church.id]={seed:seedData,pin:pin};
+   registry.churches=registry.churches.filter(c=>c.id!==church.id);
+   const rolledBack=await saveRegistry();
+   if(rolledBack){delete pendingChurchSeeds[church.id];toast('تعذّر إنشاء صف بيانات الكنيسة، فأُلغي إنشاؤها: '+(created.detail||''),'err')}
+   else{registry.churches.push(church);toast('تعذّر إنشاء صف بيانات الكنيسة والتراجع عنه؛ اضغط «إتمام إنشاء صف الكنيسة» عند عودة الاتصال.','err')}
+   render();return;
+  }
+  showShareAppForm=false;
+  pendingPastorInvite={churchId:church.id,text:pastorInviteText(church,pin)};
+  render();toast('أُنشئت كنيسة «'+name+'» وفُعّلت. انسخ رسالة الراعي الآن؛ تظهر مرة واحدة فقط.');
  });
- document.querySelectorAll('[data-ch-invite]').forEach(el=>el.onclick=()=>{
-  const c=registry.churches.find(x=>x.id===el.dataset.chInvite);
-  if(c)copyText(pastorInviteText(c),'نُسخت رسالة الراعي، الصقها وأرسلها إلى '+c.pastorName+'.');
- });
+ document.querySelectorAll('[data-ch-finish]').forEach(el=>el.onclick=()=>guard('finish'+el.dataset.chFinish,el,async()=>{
+  const pending=pendingChurchSeeds[el.dataset.chFinish];
+  const c=registry.churches.find(x=>x.id===el.dataset.chFinish);
+  if(!pending||!c){render();return}
+  const created=await gateway({action:'create',rowId:'ajf-church-'+c.id,code:founderCred.code,pin:founderCred.pin,data:pending.seed});
+  if(!created.ok&&created.reason!=='row-exists'){toast('تعذّر إتمام إنشاء صف الكنيسة: '+(created.detail||''),'err');return}
+  pendingPastorInvite={churchId:c.id,text:pastorInviteText(c,pending.pin)};
+  delete pendingChurchSeeds[c.id];
+  render();toast('اكتمل إنشاء كنيسة «'+c.churchName+'». انسخ رسالة الراعي الآن؛ تظهر مرة واحدة فقط.');
+ }));
  document.querySelectorAll('[data-ch-link]').forEach(el=>el.onclick=()=>{
   const c=registry.churches.find(x=>x.id===el.dataset.chLink);
   if(c)copyText(churchLink(c),'نُسخ رابط كنيسة «'+c.churchName+'» الخاص.');
  });
+ document.querySelectorAll('[data-ch-edit]').forEach(el=>el.onclick=()=>{editChurchId=editChurchId===el.dataset.chEdit?null:el.dataset.chEdit;render()});
+ const cancelEdit=document.getElementById('cancelChurchEditBtn');
+ if(cancelEdit)cancelEdit.onclick=()=>{editChurchId=null;render()};
+ const saveEdit=document.getElementById('saveChurchEditBtn');
+ if(saveEdit)saveEdit.onclick=()=>guard('saveChurchEdit',saveEdit,async()=>{
+  const v=id=>document.getElementById(id).value.trim();
+  const country=v('editCountry'),city=v('editCity'),name=v('editName'),pastor=v('editPastor'),slug=normalizeChurchSlug(v('editSlug'));
+  const err=document.getElementById('editChurchErr');
+  if(!country||!city||!name||!pastor||!slug){err.textContent='املأ البلد والمدينة واسم الكنيسة واسم الراعي ورابطها الخاص.';return}
+  if(!validChurchSlug(slug)){err.textContent='رابط الكنيسة غير صالح: 3 إلى 40 حرفًا إنجليزيًا صغيرًا أو رقمًا أو شرطة.';return}
+  const loaded=await loadRegistry();
+  if(!loaded.ok){render(true);const e2=document.getElementById('editChurchErr');if(e2)e2.textContent=loaded.detail||'لا يوجد اتصال الآن.';return}
+  const c=registry.churches.find(x=>x.id===editChurchId);
+  if(!c){editChurchId=null;render();return}
+  if(registry.churches.some(x=>x.id!==c.id&&churchSlug(x)===slug)){render(true);const e2=document.getElementById('editChurchErr');if(e2)e2.textContent='رابط الكنيسة مستعمل لكنيسة أخرى.';return}
+  Object.assign(c,{country:country,city:city,churchName:name,pastorName:pastor,linkSlug:slug,_u:nowISO()});
+  const ok=await saveRegistry();
+  if(ok)editChurchId=null;
+  render();toast(ok?'حُفظت البيانات الوصفية للكنيسة.':'تعذّر الحفظ، تحقق من الاتصال.',ok?'ok':'err');
+ });
  document.querySelectorAll('[data-ch-toggle]').forEach(el=>el.onclick=()=>guard('toggle'+el.dataset.chToggle,el,async()=>{
-  await loadRegistry();
+  const loaded=await loadRegistry();
+  if(!loaded.ok){toast(loaded.detail||'لا يوجد اتصال الآن.','err');return}
   const c=registry.churches.find(x=>x.id===el.dataset.chToggle);if(!c){render();return}
   c.active=!c.active;c._u=nowISO();
   const ok=await saveRegistry();render();
@@ -1615,14 +2094,21 @@ function bindFounder(){
  document.querySelectorAll('[data-ch-del]').forEach(el=>el.onclick=()=>guard('delCh'+el.dataset.chDel,el,async()=>{
   const c=registry.churches.find(x=>x.id===el.dataset.chDel);
   if(!confirm('حذف كنيسة «'+(c?c.churchName:'')+'» من السجل؟ لن يقدر راعيها ولا أعضاؤها الدخول بعدها.'))return;
-  await loadRegistry();
+  const loaded=await loadRegistry();
+  if(!loaded.ok){toast(loaded.detail||'لا يوجد اتصال الآن.','err');return}
   registry.churches=registry.churches.filter(x=>x.id!==el.dataset.chDel);
   registry.deletedChurches.push({id:el.dataset.chDel,at:nowISO()});
+  delete pendingChurchSeeds[el.dataset.chDel];
   const ok=await saveRegistry();render();
   toast(ok?'حُذفت الكنيسة من السجل.':'تعذّر الحفظ، تحقق من الاتصال.',ok?'ok':'err');
  }));
  const out=document.getElementById('founderLogoutBtn');
- if(out)out.onclick=()=>{showShareAppForm=false;founderSession=false;try{localStorage.removeItem(FOUNDER_KEY)}catch(e){}authGate=null;render();toast('تم تسجيل خروج المؤسس.')};
+ if(out)out.onclick=()=>{
+  showShareAppForm=false;founderSession=false;founderCred=null;registry=null;
+  pendingPastorInvite=null;pendingChurchSeeds={};editChurchId=null;restoreState=null;
+  try{localStorage.removeItem(FOUNDER_KEY)}catch(e){}
+  authGate=null;render();toast('تم تسجيل خروج المؤسس.');
+ };
 }
 function loginHTML(role){
  const titles={founder:'دخول المؤسس',pastor:'دخول الراعي',member:'دخول العضو'};
@@ -1636,27 +2122,27 @@ ${role==='pastor'?'<label>اسم الراعي كما حدده الأخ صموئ�
 ${role==='member'&&!linkChurch?'<label>رمز الكنيسة<input id="loginChurchCode" autocomplete="off" maxlength="20" placeholder="مثال: CH-XXXXX"></label>':''}
 <label>رقم التعريف<input id="loginCode" inputmode="numeric" autocomplete="username" maxlength="20"></label>
 <label>الرمز<input id="loginPin" type="password" autocomplete="current-password" maxlength="30"></label>
-<p class="err" id="authErr" role="alert">${esc(authError)}</p><button class="primary" id="loginBtn">${titles[role]}</button></div>`;
+<p class="err" id="authErr" role="alert">${esc(authError)}</p><button class="primary" id="loginBtn">${titles[role]}</button>${role==='founder'?backupHTML('a'):''}</div>`;
 }
 function setupHTML(){return `<div class="auth"><button class="back gateBack" id="gateBackBtn">→ رجوع إلى بوابة الدخول</button>${authHeaderHTML()}
-<h2>أول خطوة: إنشاء حساب المؤسس</h2><p class="note">المؤسس هو الأخ صموئيل سمعان وحده. منه وحده يصدر رقم تعريف ورمز راعٍ لكل كنيسة جديدة.</p>
+<h2>أول خطوة: إنشاء حساب المؤسس</h2><p class="note">المؤسس هو الأخ صموئيل سمعان وحده. منه وحده يصدر رقم تعريف ورمز راعٍ لكل كنيسة جديدة، وبيانات كل كنيسة تُغلق عليه بعد تسليمها لراعيها.</p>
 <label>اسم المؤسس<input id="pName" maxlength="60" value="صموئيل سمعان" readonly></label>
 <label>رقم تعريف المؤسس<input id="pCode" inputmode="numeric" maxlength="20"></label>
 <label>رمز المؤسس<input id="pPin" type="password" maxlength="30" autocomplete="new-password"></label>
-<p class="err" id="authErr" role="alert">${esc(authError)}</p><button class="primary" id="setupBtn">إنشاء حساب المؤسس</button></div>`}
+<p class="err" id="authErr" role="alert">${esc(authError)}</p><button class="primary" id="setupBtn">إنشاء حساب المؤسس</button>${backupHTML('a')}</div>`}
 function enterKey(ids,btnId){
  ids.forEach(id=>{const el=document.getElementById(id);if(el)el.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();const b=document.getElementById(btnId);if(b)b.click()}})});
 }
 function bindAuth(){
- bindTheme();
+ bindTheme();bindBackup('a');
  const retryChurchLink=document.getElementById('retryChurchLinkBtn');
- if(retryChurchLink)retryChurchLink.onclick=async()=>{linkChurchState='loading';render();await loadRegistry();render(true)};
+ if(retryChurchLink)retryChurchLink.onclick=async()=>{linkChurchState='loading';render();await resolveLinkChurch();render(true)};
  const gatePastor=document.getElementById('gatePastorBtn');
  if(gatePastor)gatePastor.onclick=()=>{authGate='pastor';authError='';render()};
  const gateMember=document.getElementById('gateMemberBtn');
  if(gateMember)gateMember.onclick=()=>{authGate='member';authError='';render()};
  const gateFounder=document.getElementById('gateFounderBtn');
- if(gateFounder)gateFounder.onclick=async()=>{authGate='founder';authError='';await loadRegistry();render()};
+ if(gateFounder)gateFounder.onclick=async()=>{authGate='founder';authError='';await loadMeta({});render()};
  const gateBack=document.getElementById('gateBackBtn');
  if(gateBack)gateBack.onclick=()=>{authGate=null;authError='';render()};
  enterKey(['loginPastorName','loginChurchCode','loginCode','loginPin'],'loginBtn');
@@ -1671,55 +2157,82 @@ function bindAuth(){
   const pastorName=pastorNameEl?pastorNameEl.value.trim():'';
   if(!code||!pin||(role==='member'&&!churchCode)||(role==='pastor'&&!pastorName)){setAuthError(role==='member'?'أدخل رمز الكنيسة ورقم التعريف والرمز.':role==='pastor'?'أدخل اسم الراعي ورقم التعريف والرمز كما حددها الأخ صموئيل سمعان.':'أدخل رقم التعريف والرمز.');return}
   setAuthError('');
-  const loaded=await loadRegistry();
-  if(!loaded.ok){setAuthError('لا يوجد اتصال الآن. تحقق من الاتصال وحاول مجددًا.');toast('لا يوجد اتصال الآن.','err');return}
   const now=nowISO();
   if(role==='founder'){
-   if(!registry.founder){render(true);toast('لا يوجد حساب مؤسس بعد، أنشئه أولًا.','warn');return}
-   if(registry.founder.code!==code||registry.founder.pin!==pin){setAuthError('رقم التعريف أو الرمز غير صحيح.');return}
-   founderSession=true;try{localStorage.setItem(FOUNDER_KEY,'1')}catch(e){}
-   authGate=null;authError='';render();toast('أهلًا بك أيها المؤسس.');return;
+   const loaded=await loadRegistry({code:code,pin:pin});
+   if(!loaded.ok){
+    if(loaded.reason==='registry-not-found'){founderExists=false;render(true);toast('لا يوجد حساب مؤسس بعد، أنشئه أولًا.','warn');return}
+    setAuthError(loaded.reason==='bad-credentials'?'رقم التعريف أو الرمز غير صحيح.':(loaded.detail||'لا يوجد اتصال الآن.'));
+    return;
+   }
+   founderCred={code:code,pin:pin};founderSession=true;
+   authGate=null;authError='';render();
+   toast(loaded.pending?'أهلًا بك أيها المؤسس. ترحيل حماية قديم لم يكتمل بعد لتعذر الوصول إلى الوسيط.':'أهلًا بك أيها المؤسس.',loaded.pending?'warn':'ok');
+   return;
   }
-  if(role==='pastor'){
-   const church=findChurchByPastor(code,pin);
-   if(!church){setAuthError('رقم التعريف أو رمز الراعي غير صحيح، أو لم يفعّل الأخ صموئيل سمعان كنيستك بعد. طلب التطبيق يتم من الأخ صموئيل سمعان.');return}
-   if(linkChurchSlug&&churchSlug(church)!==linkChurchSlug){setAuthError('هذا الرمز مربوط بكنيسة أخرى وبرابطها الخاص، ولا يعمل على رابط هذه الكنيسة.');return}
-   if(normalizePastorName(pastorName)!==normalizePastorName(church.pastorName)){setAuthError('اسم الراعي لا يطابق الاسم الذي حدده الأخ صموئيل سمعان لهذا الرمز ولهذه الكنيسة.');return}
-   if(!church.active){setAuthError('هذه الكنيسة موقوفة حاليًا. تواصل مع الأخ صموئيل سمعان.');return}
-   if(!await openChurch(church)){setAuthError('تعذّر فتح بيانات الكنيسة، تحقق من الاتصال.');return}
-   db.pastor.lastLogin=now;db.pastor.lastSeen=now;db.pastor.presenceAt=now;
-   db.session={type:'pastor',pin:pin};
-   await save();authGate=null;authError='';stack=[{screen:'home'}];viewMonth=null;render();tagPushSubscription();
-   toast('أهلًا بك، تم دخول الراعي إلى '+church.churchName+'.');return;
+  // راعٍ/عضو: بيانات وصفية غير حساسة أولًا لتحديد الكنيسة، ثم قراءة صفها
+  // وحده عبر الوسيط باعتماد الشخص نفسه. لا سجل مؤسس ولا بيانات كنيسة قبل الدخول.
+  let meta=null;
+  if(linkChurchSlug){
+   meta=await resolveLinkChurch();
+   if(!meta){setAuthError(linkChurchState==='invalid'?'رابط الكنيسة غير صحيح. تأكد منه من راعي كنيستك.':'لا يوجد اتصال الآن للتحقق من رابط كنيستك.');render(true);return}
+  }else{
+   const res=await loadMeta(role==='pastor'?{pastorCode:code}:{churchCode:churchCode});
+   if(!res.ok){setAuthError(res.detail||'لا يوجد اتصال الآن.');return}
+   meta=res.meta;
   }
-  // عضو
-  const church=findChurchByCode(churchCode);
-  if(!church){setAuthError('رمز الكنيسة غير صحيح. تأكد منه من راعي كنيستك.');return}
-  if(!church.active){setAuthError('هذه الكنيسة موقوفة حاليًا. تواصل مع راعي كنيستك.');return}
-  if(!await openChurch(church)){setAuthError('تعذّر فتح بيانات الكنيسة، تحقق من الاتصال.');return}
-  const mem=db.members.find(x=>x.code===code&&x.pin===pin);
-  if(!mem){
-   if(db.pastor&&db.pastor.code===code&&db.pastor.pin===pin){closeChurch();setAuthError('هذه بيانات الراعي، لا بيانات عضو. ارجع واختر «دخول الراعي».');render(true);return}
-   closeChurch();setAuthError('رقم التعريف أو الرمز غير صحيح في هذه الكنيسة.');render(true);return;
+  if(!meta){
+   setAuthError(role==='pastor'
+    ?'رقم تعريف الراعي غير صحيح، أو لم يفعّل الأخ صموئيل سمعان كنيستك بعد. طلب التطبيق يتم من الأخ صموئيل سمعان.'
+    :'رمز الكنيسة غير صحيح. تأكد منه من راعي كنيستك.');
+   return;
   }
-  if(!mem.joinedAt)mem.joinedAt=now;
-  mem.lastLogin=now;mem.lastSeen=now;mem.presenceAt=now;
-  db.session={type:'member',id:mem.id,pin:pin};
+  if(meta.active===false){setAuthError(role==='pastor'?'هذه الكنيسة موقوفة حاليًا. تواصل مع الأخ صموئيل سمعان.':'هذه الكنيسة موقوفة حاليًا. تواصل مع راعي كنيستك.');return}
+  if(role==='pastor'&&normalizePastorName(pastorName)!==normalizePastorName(meta.pastorName)){
+   setAuthError('اسم الراعي لا يطابق الاسم الذي حدده الأخ صموئيل سمعان لهذه الكنيسة.');return;
+  }
+  const opened=await openChurch(meta,{code:code,pin:pin},role);
+  if(!opened.ok){
+   if(opened.reason==='network'&&await tryOfflineLocalLogin(meta,code,pin,role)){
+    authGate=null;authError='';stack=[{screen:'home'}];viewMonth=null;render();
+    toast('دخلت ببيانات هذا الجهاز المحفوظة لانقطاع الاتصال؛ ستتم المزامنة عند عودته.','warn');
+    return;
+   }
+   if(opened.reason==='bad-credentials')setAuthError(role==='pastor'
+    ?'رقم التعريف أو رمز الراعي غير صحيح لهذه الكنيسة.'
+    :'رقم التعريف أو الرمز غير صحيح في هذه الكنيسة. تأكد أنك اخترت نوع الدخول الصحيح.');
+   else if(opened.reason==='church-inactive')setAuthError('هذه الكنيسة موقوفة حاليًا.');
+   else if(opened.reason==='row-not-found')setAuthError(role==='pastor'
+    ?'بيانات كنيستك غير مهيأة بعد؛ تواصل مع الأخ صموئيل سمعان.'
+    :'بيانات كنيستك غير مهيأة بعد؛ تواصل مع راعي كنيستك.');
+   else setAuthError(opened.detail||'تعذّر فتح بيانات الكنيسة، تحقق من الاتصال.');
+   render(true);return;
+  }
+  const person=me();
+  if(person){
+   if(role==='member'&&!person.joinedAt)person.joinedAt=now;
+   person.lastLogin=now;person.lastSeen=now;person.presenceAt=now;
+  }
   await save();authGate=null;authError='';stack=[{screen:'home'}];viewMonth=null;render();tagPushSubscription();
-  toast('أهلًا بك، تم دخول العضو بنجاح.');
+  toast(role==='pastor'?'أهلًا بك، تم دخول الراعي إلى '+meta.churchName+'.':'أهلًا بك، تم دخول العضو بنجاح.');
  });
  const setup=document.getElementById('setupBtn');
  if(setup)setup.onclick=()=>guard('setup',setup,async()=>{
   const code=document.getElementById('pCode').value.trim(),pin=document.getElementById('pPin').value.trim();
   if(!code||!pin){setAuthError('املأ رقم التعريف والرمز.');return}
   if(pin.length<4){setAuthError('الرمز قصير، اختر 4 خانات على الأقل.');return}
-  const loaded=await loadRegistry();
-  if(!loaded.ok){setAuthError('لا يوجد اتصال الآن، فلا يمكن إنشاء حساب المؤسس. تحقق من الاتصال وحاول مجددًا.');return}
-  if(registry.founder){render(true);toast('يوجد حساب مؤسس من قبل، ادخل برقمك ورمزك.','warn');return}
-  registry.founder={name:FOUNDER_NAME,code:code,pin:pin,_u:nowISO()};
-  const ok=await saveRegistry();
-  if(!ok){registry.founder=null;setAuthError('تعذّر الحفظ، تحقق من الاتصال وحاول مجددًا.');return}
-  founderSession=true;try{localStorage.setItem(FOUNDER_KEY,'1')}catch(e){}
+  const metaRes=await loadMeta({});
+  if(!metaRes.ok){setAuthError(metaRes.detail||'لا يوجد اتصال الآن، فلا يمكن إنشاء حساب المؤسس.');return}
+  if(metaRes.founderExists){founderExists=true;render(true);toast('يوجد حساب مؤسس من قبل، ادخل برقمك ورمزك.','warn');return}
+  const cred=await makePinCredential(pin);
+  const newRegistry={founder:{name:FOUNDER_NAME,code:code,pinHash:cred.pinHash,pinSalt:cred.pinSalt,_u:nowISO()},churches:[],deletedChurches:[]};
+  const created=await gateway({action:'create',rowId:REGISTRY_ROW,code:code,pin:pin,data:newRegistry});
+  if(!created.ok){
+   if(created.reason==='row-exists'){founderExists=true;render(true);toast('يوجد حساب مؤسس من قبل، ادخل برقمك ورمزك.','warn');return}
+   setAuthError(created.detail||'تعذّر الحفظ، تحقق من الاتصال وحاول مجددًا.');return;
+  }
+  registry=newRegistry;founderExists=true;
+  founderCred={code:code,pin:pin};founderSession=true;
   authGate=null;authError='';render();toast('تم إنشاء حساب المؤسس. أضف أول كنيسة من هنا.');
  });
 }
@@ -1915,41 +2428,32 @@ function notificationsHTML(){
 function roleBadge(x){return '<span class="badge">الصفة: عضو خادم</span>'}
 function inviteText(x){
  const NL=String.fromCharCode(10);
+ const transientPin=memberPinTransient[x.id]||'';
  return ['أهلًا '+x.name+'،',
  'أدعوك إلى تطبيق «عند قدمي يسوع» لتعزيز التواصل بين الراعي وأعضاء فريق خدمة '+churchName()+(churchPlace()?' ('+churchPlace()+')':'')+'، ولمتابعة خدماتك ومناسباتك وإشعاراتك.','',
  'رابط كنيستك الخاص:',currentChurchLink(),'',
- 'نوع الدخول: دخول العضو','رمز الكنيسة: '+(churchCtx?churchCtx.churchCode:''),'رقم التعريف: '+x.code,'الرمز الشخصي: '+x.pin,'',
+ 'نوع الدخول: دخول العضو','رمز الكنيسة: '+(churchCtx?churchCtx.churchCode:''),'رقم التعريف: '+x.code,
+ transientPin?'الرمز الشخصي: '+transientPin:'الرمز الشخصي: كما حدده لك الراعي، وهو لا يظهر في هذه الرسالة؛ إن نسيته اطلب من الراعي تعيين رمز جديد وإرسال دعوة جديدة.','',
  'خطوات الدخول:','1. افتح رابط كنيستك الخاص.','2. اختر «دخول العضو».','3. أدخل رقم التعريف والرمز الشخصي (رمز الكنيسة: '+(churchCtx?churchCtx.churchCode:'')+').','4. بعد الدخول اضغط «تفعيل الإشعارات الفورية» ووافق، حتى تصلك الإشعارات حتى والتطبيق مطفي.','',
  'الرمز الشخصي خاص بك، لا تشاركه مع أحد.'].join(NL);
 }
 async function copyInvite(x){
- const text=inviteText(x);
- try{
-  if(navigator.clipboard&&navigator.clipboard.writeText){await navigator.clipboard.writeText(text)}
-  else{
-   const ta=document.createElement('textarea');
-   ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
-   document.body.appendChild(ta);ta.focus();ta.select();
-   const ok=document.execCommand&&document.execCommand('copy');
-   ta.remove();
-   if(!ok)throw new Error('copy failed');
-  }
-  toast('نُسخت رسالة الدعوة، الصقها وأرسلها إلى '+x.name+'.');
-  return true;
- }catch(e){
-  toast('تعذّر النسخ التلقائي. انسخ رقم التعريف والرمز ونوع الدخول يدويًا.','err');
-  return false;
- }
+ const hadPin=!!memberPinTransient[x.id];
+ const ok=await copyText(inviteText(x),hadPin
+  ?'نُسخت رسالة الدعوة برمز العضو، الصقها وأرسلها إلى '+x.name+'؛ الرمز لا يظهر بعدها.'
+  :'نُسخت رسالة الدعوة بلا رمز، الصقها وأرسلها إلى '+x.name+'. لتعيين رمز جديد عدّل العضو وأدخل رمزًا جديدًا.');
+ if(ok&&hadPin)delete memberPinTransient[x.id];
+ return ok;
 }
 function searchBoxHTML(){return `<label>بحث بالاسم<input id="searchInput" placeholder="اكتب اسم العضو…" autocomplete="off"></label>`}
 function membersHTML(){
  return `<h2>الأعضاء (${db.members.length})</h2><p class="note"><span class="presence online"><span class="dot"></span>متصل الآن: ${onlineCount()}</span></p>
  ${db.pastor?`<div class="card"><div class="row"><b>${esc(db.pastor.name)}</b><span class="badge gold">الصفة: راعٍ</span></div><div class="sub">${presenceHTML(db.pastor)}</div><div class="sub">رقم التعريف: ${esc(db.pastor.code)}</div></div>`:''}
  ${db.members.length>5?searchBoxHTML():''}
- <button class="primary" id="addMember">إضافة عضو خادم</button><p class="note">تقدر تضيف أعضاء خادمين فقط؛ صفة الراعي ورمزها من الأخ صموئيل سمعان وحده.</p>
+ <button class="primary" id="addMember">إضافة عضو خادم</button><p class="note">تقدر تضيف أعضاء خادمين فقط؛ صفة الراعي من الأخ صموئيل سمعان وحده، ورمزك تغيّره بنفسك من الإعدادات. رموز الأعضاء لا تظهر بعد تعيينها؛ رمز العضو الجديد يظهر مرة واحدة في رسالة دعوته.</p>
  ${db.members.map(x=>`<div class="card searchable" data-name="${esc(x.name)}"><div class="row"><b>${esc(x.name)}</b><span>${roleBadge(x)} <span class="badge ${x.joinedAt?'green':'gray'}">${x.joinedAt?'منضم':'لم ينضم بعد'}</span></span></div>
  <div class="sub">${presenceHTML(x)}</div>
- <div class="sub">رقم التعريف: ${esc(x.code)} · الرمز: ${esc(x.pin)}</div>
+ <div class="sub">رقم التعريف: ${esc(x.code)} · الرمز: لا يظهر بعد تعيينه</div>
  <div class="sub">الخدمات: ${x.services.length?x.services.map(esc).join('، '):'—'}</div>
  <div class="row"><button class="small" data-invite="${x.id}">نسخ رسالة الدعوة</button><button class="small" data-edit="${x.id}">تعديل</button><button class="danger small" data-del="${x.id}" aria-label="حذف ${esc(x.name)}">حذف</button></div></div>`).join('')||'<p class="empty">لا أعضاء بعد.</p>'}`;
 }
@@ -1958,10 +2462,10 @@ function memberFormHTML(id){
  if(id&&!x)return `${backBtn()}<p class="empty">هذا العضو لم يعد موجودًا.</p>`;
  const preset=stack[stack.length-1].presetService;
  return `${backBtn()}<h2>${x?'تعديل عضو خادم':'إضافة عضو خادم'}</h2>
- <p class="note">الصفة: عضو خادم — يدخل من بوابة العضو. لا يقدر الراعي إعطاء صفة راعٍ لغيره؛ ذلك من الأخ صموئيل سمعان وحده.</p>
+ <p class="note">الصفة: عضو خادم — يدخل من بوابة العضو. لا يقدر الراعي إعطاء صفة راعٍ لغيره؛ ذلك من الأخ صموئيل سمعان وحده. الرمز يُجزَّأ فورًا ولا يظهر بعد الحفظ إلا مرة واحدة في رسالة الدعوة.</p>
  <label>الاسم<input id="mName" maxlength="60" value="${x?esc(x.name):''}"></label>
  <label>رقم التعريف<input id="mCode" inputmode="numeric" maxlength="20" value="${x?esc(x.code):''}"></label>
- <label>الرمز الشخصي<input id="mPin" maxlength="30" value="${x?esc(x.pin):''}"></label>
+ <label>${x?'رمز شخصي جديد (اتركه فارغًا للإبقاء على رمزه الحالي)':'الرمز الشخصي'}<input id="mPin" type="password" maxlength="30" autocomplete="new-password" placeholder="${x?'فارغ = بلا تغيير':''}"></label>
  <h3>الخدمات</h3>
  ${servicesList().map(s=>`<label class="check"><input type="checkbox" class="mSvc" value="${esc(s)}" ${(x&&x.services.includes(s))||s===preset?'checked':''}> ${esc(s)}</label>`).join('')}
  <p class="err" id="formErr" role="alert"></p><button class="primary" id="saveMember">حفظ</button>`;
@@ -2002,7 +2506,7 @@ function settingsHTML(){
  <div class="sub">رابط كنيستك الخاص: <span dir="ltr">${esc(currentChurchLink())}</span></div>
  <p class="note">شارك رابط كنيستك فقط مع أعضاء فريق خدمتك، لا الرابط العام؛ فهو يفتح على اسم كنيستك وحدها.</p>
  <div class="row"><button class="small" id="shareChurchLinkBtn">مشاركة رابط الكنيسة</button><button class="small" id="copyChurchLinkBtn">نسخ رابط الكنيسة</button></div>
- <p class="note">بيانات الكنيسة يحددها الأخ صموئيل سمعان عند تفعيلها، ولا تُغيَّر من هنا. لطلب تعديلها أو تطبيق لكنيسة أخرى تواصل معه من قسم «تواصل معنا».</p>
+ <p class="note">بيانات الكنيسة الوصفية يحددها الأخ صموئيل سمعان عند تفعيلها، ولا تُغيَّر من هنا؛ لكن بيانات كنيستك الداخلية مغلقة عليه بعد التسليم، ورمزك تغيّره بنفسك من قسم «تغيير الرمز الشخصي» أدناه فلا يقدر رؤيته ولا إعادة ضبطه. لطلب تعديل البيانات الوصفية أو تطبيق لكنيسة أخرى تواصل معه من قسم «تواصل معنا».</p>
  <button class="primary" id="exportPdfBtn">تصدير الخدمات والخدام PDF</button></div>`:''}
  ${themeHTML()}
  <div class="card"><h3>تغيير الرمز الشخصي</h3>
@@ -2132,20 +2636,28 @@ function bind(cur){
   const personRole='member'; // أعضاء خادمون فقط
   const services=Array.from(document.querySelectorAll('.mSvc:checked')).map(c=>c.value);
   const err=document.getElementById('formErr');
-  if(!name||!code||!pin){err.textContent='املأ الاسم ورقم التعريف والرمز.';toast('املأ الاسم ورقم التعريف والرمز.','err');return}
-  if(pin.length<4){err.textContent='رمز العضو قصير، اختر 4 خانات على الأقل.';toast('رمز العضو قصير، اختر 4 خانات على الأقل.','err');return}
+  if(!name||!code||(!cur.id&&!pin)){err.textContent=cur.id?'املأ الاسم ورقم التعريف.':'املأ الاسم ورقم التعريف والرمز.';toast(err.textContent,'err');return}
+  if(pin&&pin.length<4){err.textContent='رمز العضو قصير، اختر 4 خانات على الأقل.';toast('رمز العضو قصير، اختر 4 خانات على الأقل.','err');return}
   await syncFromRemote();
   const dup=db.members.find(x=>x.code===code&&x.id!==cur.id)||(db.pastor&&db.pastor.code===code);
   if(dup){render(true);const e2=document.getElementById('formErr');if(e2)e2.textContent='رقم التعريف مستعمل من قبل.';toast('رقم التعريف مستعمل من قبل.','err');return}
+  const pinCred=pin?await makePinCredential(pin):null; // يُجزَّأ فورًا
+  let memberId=cur.id;
   if(cur.id){
    const x=db.members.find(m=>m.id===cur.id);
    if(!x){toast('هذا الشخص لم يعد موجودًا.','err');back();return}
-   Object.assign(x,{name:name,code:code,pin:pin,role:personRole,services:services,_u:nowISO()});
-   if(db.session&&db.session.id===cur.id)db.session.pin=pin;
+   Object.assign(x,{name:name,code:code,role:personRole,services:services,_u:nowISO()});
+   delete x.pin;
+   if(pinCred){x.pinHash=pinCred.pinHash;x.pinSalt=pinCred.pinSalt}
   }else{
-   db.members.push({id:uid(),name:name,code:code,pin:pin,role:personRole,services:services,joinedAt:null,lastLogin:null,lastSeen:null,presenceAt:null,notifSeenAt:null,_u:nowISO()});
+   memberId=uid();
+   db.members.push({id:memberId,name:name,code:code,pinHash:pinCred.pinHash,pinSalt:pinCred.pinSalt,role:personRole,services:services,joinedAt:null,lastLogin:null,lastSeen:null,presenceAt:null,notifSeenAt:null,_u:nowISO()});
   }
-  await saveAndReport(saveM,cur.id?'تم حفظ تعديل العضو.':'تمت إضافة العضو الخادم بنجاح، يدخل من بوابة العضو.');back();
+  if(pin)memberPinTransient[memberId]=pin; // بالذاكرة فقط، لدعوة واحدة
+  await saveAndReport(saveM,cur.id
+   ?(pin?'تم حفظ تعديل العضو وتعيين رمزه الجديد؛ انسخ رسالة دعوته الآن فالرمز يظهر مرة واحدة.':'تم حفظ تعديل العضو بلا تغيير رمزه.')
+   :'تمت إضافة العضو الخادم بنجاح، يدخل من بوابة العضو. انسخ رسالة دعوته الآن فالرمز يظهر مرة واحدة.');
+  back();
  });
  const month=document.getElementById('monthInput');
  if(month)month.onchange=async()=>{
@@ -2378,16 +2890,22 @@ function bind(cur){
  const changePin=document.getElementById('changePinBtn');
  if(changePin)changePin.onclick=()=>guard('changePin',changePin,async()=>{
   const curPin=document.getElementById('curPin').value.trim(),newPin=document.getElementById('newPin').value.trim();
-  const perr=document.getElementById('pinErr');const m=me();
-  if(!m)return;
-  if(curPin!==m.pin){perr.textContent='الرمز الحالي غير صحيح.';toast('الرمز الحالي غير صحيح.','err');return}
+  const perr=document.getElementById('pinErr');
   if(newPin.length<4){perr.textContent='الرمز الجديد قصير، اختر 4 خانات على الأقل.';toast('الرمز الجديد قصير.','err');return}
   await syncFromRemote();
   const m2=me();if(!m2){render();return}
-  if(isPastor()){perr.textContent='رمز الراعي يحدده الأخ صموئيل سمعان، ولا يُغيَّر من هنا. تواصل معه من «تواصل معنا».';toast('رمز الراعي من الأخ صموئيل سمعان وحده.','err');return}
-  m2.pin=newPin;m2._u=nowISO();
-  if(db.session)db.session.pin=newPin;
-  await saveAndReport(changePin,'تم تغيير الرمز بنجاح.');render();
+  if(!(await verifyPersonPin(m2,curPin))||!sessionCred||curPin!==sessionCred.pin){
+   render(true);const e2=document.getElementById('pinErr');if(e2)e2.textContent='الرمز الحالي غير صحيح.';
+   toast('الرمز الحالي غير صحيح.','err');return;
+  }
+  const oldCred={code:sessionCred.code,pin:curPin,role:sessionCred.role};
+  const cred=await makePinCredential(newPin);
+  delete m2.pin;m2.pinHash=cred.pinHash;m2.pinSalt=cred.pinSalt;m2._u=nowISO();
+  persist();
+  const ok=await save(false,oldCred); // الكتابة باعتماد الرمز الحالي، والبيانات بالرمز الجديد مجزّأ
+  if(ok&&sessionCred)sessionCred.pin=newPin;
+  toast(ok?'تم تغيير الرمز بنجاح. ادخل به من الآن.':'حُفظ الرمز الجديد على الجهاز وستتم مزامنته عند عودة الاتصال؛ ادخل به بعدها.',ok?'ok':'warn');
+  render();
  });
  const inst=document.getElementById('installBtn');
  if(inst)inst.onclick=async()=>{
@@ -2413,6 +2931,7 @@ function bind(cur){
   }catch(e){}
   authGate=null;authError='';stack=[{screen:'home'}];viewMonth=null;render();
   if(m&&wasSession)await save();
+  sessionCred=null;
   closeChurch();render();
   toast('تم تسجيل الخروج.');
  });
@@ -2435,18 +2954,35 @@ async function heartbeat(){
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){syncFromRemote();heartbeat()}});
 window.addEventListener('online',()=>{syncFromRemote();retryPendingPush(false).then(()=>processSyncedPushRequests(true)).then(r=>{if(r&&r.sent)render(true)})});
-render();
-initAppUpdate();
-initOneSignalWithRetry(2).then(async OS=>{if(OS){refreshPushState(OS);if(pushState==='subscribed'&&me())await tagPushSubscription()}render(true)});
-if(churchCtx&&churchCtx.churchName)applyChurchIdentity(churchCtx);
-loadRegistry().then(()=>{resolveLinkChurch();if(!me()&&!founderSession)render(true)});
-if(ROW_ID&&me())syncFromRemote();
-retryPendingPush(false).then(()=>processSyncedPushRequests(true)).then(r=>{if(r&&r.sent)render(true)});
-setInterval(()=>{
- if(pushState!=='subscribed'&&'Notification' in window&&pushSupported()){const p=Notification.permission;if(p!==pushState){pushState=p;render(true)}}
- const cur=stack[stack.length-1];
- if(ROW_ID&&me()&&cur.screen!=='memberForm')syncFromRemote();
- // إن غيّر الراعي خدماتي أو رقمي، يُحدَّث الربط والوسوم تلقائيًا
- if(pushState==='subscribed'&&me())tagPushSubscription().then(r=>{if(r&&r.ok&&!r.cached)render(true)});
-},15000);
-setInterval(heartbeat,20000);
+async function initApp(){
+ const appEl=document.getElementById('app');
+ if(appEl)appEl.innerHTML='<div class="auth"><h1>عند قدمي يسوع</h1><p class="note">جارٍ تجهيز الحماية…</p></div>';
+ // ترحيل أي رمز واضح محفوظ محليًا قبل أي حفظ أو مزامنة، وإغلاق الجلسات
+ // القديمة: اعتماد الجلسة بالذاكرة فقط، فبعد إعادة التحميل يُدخل الرمز مجددًا.
+ await migrateDbPins(db);
+ db.session=null;sessionCred=null;founderSession=false;founderCred=null;
+ if(!linkChurchSlug){
+  churchCtx=null;ROW_ID=null;
+  try{localStorage.removeItem(CTX_KEY)}catch(e){}
+ }
+ persist();
+ render();
+ initAppUpdate();
+ initOneSignalWithRetry(2).then(async OS=>{if(OS){refreshPushState(OS);if(pushState==='subscribed'&&me())await tagPushSubscription()}render(true)});
+ if(linkChurchSlug){
+  await resolveLinkChurch();
+  if(!me()&&!founderSession)render(true);
+ }else{
+  await loadMeta({});
+  if(!me()&&!founderSession)render(true);
+ }
+ setInterval(()=>{
+  if(pushState!=='subscribed'&&'Notification' in window&&pushSupported()){const p=Notification.permission;if(p!==pushState){pushState=p;render(true)}}
+  const cur=stack[stack.length-1];
+  if(ROW_ID&&sessionCred&&me()&&cur.screen!=='memberForm')syncFromRemote();
+  // إن غيّر الراعي خدماتي أو رقمي، يُحدَّث الربط والوسوم تلقائيًا
+  if(pushState==='subscribed'&&me())tagPushSubscription().then(r=>{if(r&&r.ok&&!r.cached)render(true)});
+ },15000);
+ setInterval(heartbeat,20000);
+}
+initApp();

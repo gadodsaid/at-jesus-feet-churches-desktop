@@ -4,13 +4,13 @@ const FOUNDER_KEY='at-jesus-feet-churches-founder';
 const THEME_KEY='at-jesus-feet-churches-theme';
 const FOUNDER_NAME='صموئيل سمعان';
 const FOUNDER_PHONE='+963938092717';
-const APP_VERSION=2; // بصمة الإصدار الظاهرة «الإصدار ٢» بقرار المستخدم في 2026-12-30: أي تحديث لتطبيقات الكنائس يأخذ الرقم ٢ ويزداد مع كل تحديث
+const APP_VERSION=3; // بصمة الإصدار الظاهرة «الإصدار ٣» بقرار المستخدم في 2026-12-30: أي تحديث لتطبيقات الكنائس يأخذ الرقم ٢ ويزداد مع كل تحديث
 const APP_MARK='نحو خدمة أفضل · فكرة Samuel Samaan';
 function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=12; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر. بصمة الإصدار الظاهرة «الإصدار ٢»
+const APP_BUILD=13; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر. بصمة الإصدار الظاهرة «الإصدار ٢»
 const APP_UPDATE_PENDING_KEY='at-jesus-feet-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -1387,7 +1387,7 @@ function closeChurch(){
  // الخروج أو فشل الدخول لا يحوّل رابط الكنيسة الخاص إلى الرابط العام
  if(!linkChurch&&churchCtx&&churchCtx.churchName)linkChurch={id:churchCtx.churchId,churchCode:churchCtx.churchCode,linkSlug:churchCtx.linkSlug,churchName:churchCtx.churchName,city:churchCtx.city,country:churchCtx.country,pastorName:churchCtx.pastorName,active:true};
  if(linkChurch){linkChurchSlug=churchSlug(linkChurch);linkChurchState='found';applyChurchIdentity(linkChurch)}
- churchCtx=null;ROW_ID=null;sessionCred=null;memberPinTransient={};
+ churchCtx=null;ROW_ID=null;sessionCred=null;memberPinTransient={};pendingMemberInvite=null;
  try{localStorage.removeItem(CTX_KEY)}catch(e){}
  db=seed();db.session=null;persist();
 }
@@ -2448,36 +2448,61 @@ function notificationsHTML(){
  }).join(''):'<p class="empty">لا إشعارات بعد.</p>'}`;
 }
 function roleBadge(x){return '<span class="badge">الصفة: عضو خادم</span>'}
-function inviteText(x){
- const NL=String.fromCharCode(10);
- const transientPin=memberPinTransient[x.id]||'';
- return ['أهلًا '+x.name+'،',
- 'أدعوك إلى تطبيق «عند قدمي يسوع» لتعزيز التواصل بين الراعي وأعضاء فريق خدمة '+churchName()+(churchPlace()?' ('+churchPlace()+')':'')+'، ولمتابعة خدماتك ومناسباتك وإشعاراتك.','',
- 'رابط كنيستك الخاص:',currentChurchLink(),'',
- 'نوع الدخول: دخول العضو','رمز الكنيسة: '+(churchCtx?churchCtx.churchCode:''),'رقم التعريف: '+x.code,
- transientPin?'الرمز الشخصي: '+transientPin:'الرمز الشخصي: كما حدده لك الراعي، وهو لا يظهر في هذه الرسالة؛ إن نسيته اطلب من الراعي تعيين رمز جديد وإرسال دعوة جديدة.','',
- 'خطوات الدخول:','1. افتح رابط كنيستك الخاص.','2. اختر «دخول العضو».','3. أدخل رقم التعريف والرمز الشخصي (رمز الكنيسة: '+(churchCtx?churchCtx.churchCode:'')+').','4. بعد الدخول اضغط «تفعيل الإشعارات الفورية» ووافق، حتى تصلك الإشعارات حتى والتطبيق مطفي.','',
- 'الرمز الشخصي خاص بك، لا تشاركه مع أحد.'].join(NL);
+let pendingMemberInvite=null; // رسالة دعوة العضو برمزه، بالذاكرة فقط وتظهر مرة واحدة داخل التطبيق
+function generatePin(){
+ let s='';
+ try{const a=new Uint32Array(1);crypto.getRandomValues(a);s=String(100000+(a[0]%900000))}
+ catch(e){s=String(100000+Math.floor(Math.random()*900000))}
+ return s;
 }
-async function copyInvite(x){
- const hadPin=!!memberPinTransient[x.id];
- const ok=await copyText(inviteText(x),hadPin
-  ?'نُسخت رسالة الدعوة برمز العضو، الصقها وأرسلها إلى '+x.name+'؛ الرمز لا يظهر بعدها.'
-  :'نُسخت رسالة الدعوة بلا رمز، الصقها وأرسلها إلى '+x.name+'. لتعيين رمز جديد عدّل العضو وأدخل رمزًا جديدًا.');
- if(ok&&hadPin)delete memberPinTransient[x.id];
- return ok;
+function inviteText(x,pinOnce){
+ const NL=String.fromCharCode(10);
+ return ['سلام ونعمة '+x.name+'،',
+ 'أدعوك إلى تطبيق «عند قدمي يسوع» الخاص بـ'+churchName()+(churchPlace()?' ('+churchPlace()+')':'')+'. التطبيق ينظّم خدمة الكنيسة ويعزّز التواصل بين الراعي وأعضاء فريق الخدمة: تتابع منه خدماتك ومناسباتك، وتردّ بتأكيد الحضور أو الاعتذار، وتصلك الإشعارات العامة وإشعارات خدمتك والإشعارات الخاصة بك، وتقدر تردّ على الراعي وتطّلع على صور وجداول الخدمة.','',
+ 'رابط كنيستك الخاص:',currentChurchLink(),'',
+ 'نوع الدخول: دخول العضو',
+ 'رمز الكنيسة: '+(churchCtx?churchCtx.churchCode:''),
+ 'رقم التعريف: '+x.code,
+ 'الرمز الشخصي: '+pinOnce,
+ x.services&&x.services.length?'خدماتك: '+x.services.join('، '):'','',
+ 'تعليمات فتح التطبيق وتثبيته:',
+ '1. افتح رابط كنيستك الخاص من متصفح Chrome تحديدًا. إن فتح داخل واتساب أو تطبيق آخر، اضغط قائمة النقاط الثلاث واختر «فتح في Chrome» أو «فتح في المتصفح».',
+ '2. اختر «دخول العضو»، ثم أدخل رقم التعريف والرمز الشخصي أعلاه (رمز الكنيسة: '+(churchCtx?churchCtx.churchCode:'')+') واضغط «دخول العضو».',
+ '3. لتثبيت التطبيق على الهاتف: من قائمة Chrome (النقاط الثلاث) اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية»، ثم افتحه بعدها من أيقونته على الشاشة الرئيسية. على الكمبيوتر اضغط أيقونة التثبيت في شريط العنوان إن ظهرت.',
+ '4. لتفعيل الإشعارات: بعد الدخول اضغط «تفعيل الإشعارات الفورية» ووافق على السماح بالإشعارات، حتى تصلك حتى والتطبيق مطفي. إن كانت محظورة، فعّلها من إعدادات الموقع أو التطبيق على جهازك، ثم ارجع واضغط «إعادة تفعيل الإشعارات الفورية».','',
+ 'شارك رابط كنيستك الخاص فقط، لا الرابط العام. الرمز الشخصي خاص بك وحدك، لا تشاركه مع أحد. إن نسيته اطلب من الراعي دعوة جديدة برمز جديد.'].filter(Boolean).join(NL);
+}
+function showMemberInvite(x,pinOnce){pendingMemberInvite={memberId:x.id,name:x.name,text:inviteText(x,pinOnce)}}
+function memberInviteHTML(){
+ if(!pendingMemberInvite)return '';
+ return `<div class="card gold-bg"><h3>رسالة دعوة ${esc(pendingMemberInvite.name)} — تظهر مرة واحدة فقط</h3>
+ <p class="note">انسخ الرسالة أو شاركها الآن مع العضو؛ فيها رابط كنيستك الخاص ورقم تعريفه ورمزه الشخصي وشرح التطبيق وتعليمات فتحه من Chrome وتثبيته وتفعيل الإشعارات. لن تظهر مجددًا بعد إغلاقها.</p>
+ <textarea id="pendingMemberInviteText" rows="16" readonly>${esc(pendingMemberInvite.text)}</textarea>
+ <div class="row"><button class="primary" id="copyMemberInviteBtn">نسخ رسالة الدعوة</button><button id="shareMemberInviteBtn">مشاركة الرسالة</button><button class="danger small" id="closeMemberInviteBtn">أغلقها نهائيًا</button></div></div>`;
+}
+function bindMemberInvite(){
+ const copy=document.getElementById('copyMemberInviteBtn');
+ if(copy)copy.onclick=()=>{if(pendingMemberInvite)copyText(pendingMemberInvite.text,'نُسخت رسالة الدعوة، الصقها وأرسلها إلى '+pendingMemberInvite.name+' الآن؛ لن تظهر مجددًا.')};
+ const share=document.getElementById('shareMemberInviteBtn');
+ if(share)share.onclick=async()=>{
+  if(!pendingMemberInvite)return;
+  if(navigator.share){try{await navigator.share({title:'دعوة إلى تطبيق عند قدمي يسوع',text:pendingMemberInvite.text});return}catch(e){if(e&&e.name==='AbortError')return}}
+  copyText(pendingMemberInvite.text,'نُسخت رسالة الدعوة، الصقها وأرسلها إلى '+pendingMemberInvite.name+' الآن؛ لن تظهر مجددًا.');
+ };
+ const close=document.getElementById('closeMemberInviteBtn');
+ if(close)close.onclick=()=>{pendingMemberInvite=null;render();toast('أُغلقت رسالة الدعوة نهائيًا؛ رمز العضو لا يظهر بعد الآن.')};
 }
 function searchBoxHTML(){return `<label>بحث بالاسم<input id="searchInput" placeholder="اكتب اسم العضو…" autocomplete="off"></label>`}
 function membersHTML(){
- return `<h2>الأعضاء (${db.members.length})</h2><p class="note"><span class="presence online"><span class="dot"></span>متصل الآن: ${onlineCount()}</span></p>
+ return `<h2>الأعضاء (${db.members.length})</h2>${memberInviteHTML()}<p class="note"><span class="presence online"><span class="dot"></span>متصل الآن: ${onlineCount()}</span></p>
  ${db.pastor?`<div class="card"><div class="row"><b>${esc(db.pastor.name)}</b><span class="badge gold">الصفة: راعٍ</span></div><div class="sub">${presenceHTML(db.pastor)}</div><div class="sub">رقم التعريف: ${esc(db.pastor.code)}</div></div>`:''}
  ${db.members.length>5?searchBoxHTML():''}
- <button class="primary" id="addMember">إضافة عضو خادم</button><p class="note">تقدر تضيف أعضاء خادمين فقط؛ صفة الراعي من الأخ صموئيل سمعان وحده، ورمزك تغيّره بنفسك من الإعدادات. رموز الأعضاء لا تظهر بعد تعيينها؛ رمز العضو الجديد يظهر مرة واحدة في رسالة دعوته.</p>
+ <button class="primary" id="addMember">إضافة عضو خادم</button><p class="note">تقدر تضيف أعضاء خادمين فقط؛ صفة الراعي من الأخ صموئيل سمعان وحده، ورمزك تغيّره بنفسك من الإعدادات. رموز الأعضاء لا تظهر بعد تعيينها؛ عند إضافة عضو أو الضغط على «دعوة برمز جديد» بجانب اسمه تظهر هنا رسالة دعوة جاهزة مرة واحدة فيها رابط كنيستك الخاص ورقم تعريفه ورمزه وشرح التطبيق وتعليمات Chrome والتثبيت والإشعارات، لتنسخها أو تشاركها معه.</p>
  ${db.members.map(x=>`<div class="card searchable" data-name="${esc(x.name)}"><div class="row"><b>${esc(x.name)}</b><span>${roleBadge(x)} <span class="badge ${x.joinedAt?'green':'gray'}">${x.joinedAt?'منضم':'لم ينضم بعد'}</span></span></div>
  <div class="sub">${presenceHTML(x)}</div>
  <div class="sub">رقم التعريف: ${esc(x.code)} · الرمز: لا يظهر بعد تعيينه</div>
  <div class="sub">الخدمات: ${x.services.length?x.services.map(esc).join('، '):'—'}</div>
- <div class="row"><button class="small" data-invite="${x.id}">نسخ رسالة الدعوة</button><button class="small" data-edit="${x.id}">تعديل</button><button class="danger small" data-del="${x.id}" aria-label="حذف ${esc(x.name)}">حذف</button></div></div>`).join('')||'<p class="empty">لا أعضاء بعد.</p>'}`;
+ <div class="row"><button class="small" data-invite="${x.id}">دعوة برمز جديد</button><button class="small" data-edit="${x.id}">تعديل</button><button class="danger small" data-del="${x.id}" aria-label="حذف ${esc(x.name)}">حذف</button></div></div>`).join('')||'<p class="empty">لا أعضاء بعد.</p>'}`;
 }
 function memberFormHTML(id){
  const x=id?db.members.find(m=>m.id===id):null;
@@ -2632,11 +2657,23 @@ function bind(cur){
   };
   search.oninput=applySearch;applySearch();
  }
+ bindMemberInvite();
  const add=document.getElementById('addMember');if(add)add.onclick=()=>nav('memberForm',{});
  const addSvc=document.getElementById('addToService');if(addSvc)addSvc.onclick=()=>nav('memberForm',{presetService:cur.name});
  document.querySelectorAll('[data-invite]').forEach(el=>el.onclick=()=>guard('invite'+el.dataset.invite,el,async()=>{
   const x=db.members.find(m=>m.id===el.dataset.invite);
-  if(x)await copyInvite(x);
+  if(!x)return;
+  if(!confirm('الرمز الحالي لـ«'+x.name+'» مجزّأ ولا يمكن عرضه. توليد رمز جديد له؟ سيتوقف رمزه القديم، وتظهر رسالة دعوته بالرمز الجديد مرة واحدة داخل التطبيق.'))return;
+  await syncFromRemote();
+  const x2=db.members.find(m=>m.id===el.dataset.invite);
+  if(!x2){toast('هذا العضو لم يعد موجودًا.','err');render();return}
+  const pinOnce=generatePin();
+  const cred=await makePinCredential(pinOnce);
+  x2.pinHash=cred.pinHash;x2.pinSalt=cred.pinSalt;delete x2.pin;x2._u=nowISO();
+  const ok=await save();
+  showMemberInvite(x2,pinOnce);
+  if(!ok)toast('الرمز الجديد حُفظ على الجهاز وستتم مزامنته عند عودة الاتصال.','warn');
+  render(true);
  }));
  document.querySelectorAll('[data-edit]').forEach(el=>el.onclick=()=>nav('memberForm',{id:el.dataset.edit}));
  document.querySelectorAll('[data-del]').forEach(el=>el.onclick=()=>guard('del'+el.dataset.del,el,async()=>{
@@ -2675,10 +2712,10 @@ function bind(cur){
    memberId=uid();
    db.members.push({id:memberId,name:name,code:code,pinHash:pinCred.pinHash,pinSalt:pinCred.pinSalt,role:personRole,services:services,joinedAt:null,lastLogin:null,lastSeen:null,presenceAt:null,notifSeenAt:null,_u:nowISO()});
   }
-  if(pin)memberPinTransient[memberId]=pin; // بالذاكرة فقط، لدعوة واحدة
+  if(pin){const person=db.members.find(m=>m.id===memberId);if(person)showMemberInvite(person,pin)} // بالذاكرة فقط، لبطاقة دعوة واحدة
   await saveAndReport(saveM,cur.id
-   ?(pin?'تم حفظ تعديل العضو وتعيين رمزه الجديد؛ انسخ رسالة دعوته الآن فالرمز يظهر مرة واحدة.':'تم حفظ تعديل العضو بلا تغيير رمزه.')
-   :'تمت إضافة العضو الخادم بنجاح، يدخل من بوابة العضو. انسخ رسالة دعوته الآن فالرمز يظهر مرة واحدة.');
+   ?(pin?'تم حفظ تعديل العضو وتعيين رمزه الجديد؛ انسخ رسالة دعوته الظاهرة الآن فالرمز يظهر مرة واحدة.':'تم حفظ تعديل العضو بلا تغيير رمزه.')
+   :'تمت إضافة العضو الخادم بنجاح، يدخل من بوابة العضو. انسخ رسالة دعوته الظاهرة الآن فالرمز يظهر مرة واحدة.');
   back();
  });
  const month=document.getElementById('monthInput');

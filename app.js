@@ -5,13 +5,13 @@ const SESSION_KEY='at-jesus-feet-churches-session'; // جلسة الراعي/ا�
 const THEME_KEY='at-jesus-feet-churches-theme';
 const FOUNDER_NAME='صموئيل سمعان';
 const FOUNDER_PHONE='+963938092717';
-const APP_VERSION=9; // بصمة الإصدار الظاهرة «الإصدار ٩» بقرار المستخدم في 2026-12-30: أي تحديث لتطبيقات الكنائس يأخذ الرقم ٢ ويزداد مع كل تحديث
+const APP_VERSION=10; // بصمة الإصدار الظاهرة «الإصدار ١٠» بقرار المستخدم في 2026-12-30: أي تحديث لتطبيقات الكنائس يأخذ الرقم ٢ ويزداد مع كل تحديث
 const APP_MARK='نحو خدمة أفضل · فكرة Samuel Samaan';
 function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=19; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر. بصمة الإصدار الظاهرة «الإصدار ٩»
+const APP_BUILD=20; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر. بصمة الإصدار الظاهرة «الإصدار ١٠»
 const APP_UPDATE_PENDING_KEY='at-jesus-feet-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -213,9 +213,9 @@ function themeHTML(){return `<div class="card"><h3>المظهر والألوان
 <h3>لوحة الألوان</h3><div class="paletteGrid">${Object.keys(PALETTES).map(k=>`<button class="paletteBtn pal-${k} ${theme.palette===k?'themeSel':''}" data-palette="${k}"><span class="palSwatch"></span>${PALETTES[k]}${theme.palette===k?' ✓':''}</button>`).join('')}</div></div>`}
 function bindTheme(){
  const l=document.getElementById('themeLightBtn'),d=document.getElementById('themeDarkBtn');
- if(l)l.onclick=()=>{theme.mode='light';applyTheme();render(true);toast('صار المظهر فاتحًا، وحُفظ على هذا الجهاز.')};
- if(d)d.onclick=()=>{theme.mode='dark';applyTheme();render(true);toast('صار المظهر غامقًا، وحُفظ على هذا الجهاز.')};
- document.querySelectorAll('[data-palette]').forEach(b=>b.onclick=()=>{theme.palette=b.dataset.palette;applyTheme();render(true);toast('طُبّقت لوحة «'+PALETTES[theme.palette]+'» وحُفظت على هذا الجهاز.')});
+ if(l)l.onclick=()=>{theme.mode='light';applyTheme();render(true);};
+ if(d)d.onclick=()=>{theme.mode='dark';applyTheme();render(true);};
+ document.querySelectorAll('[data-palette]').forEach(b=>b.onclick=()=>{theme.palette=b.dataset.palette;applyTheme();render(true);});
 }
 applyTheme();
 const SB_URL='https://ucswynbqdrugqgumtgrr.supabase.co';
@@ -1587,6 +1587,7 @@ async function syncFromRemote(){
  return pulled;
 }
 /* ---------- واجهة مساعدة ---------- */
+function hideToast(){const t=document.getElementById('toast');if(t){clearTimeout(t._h);t.className='toast'}}
 function toast(text,type){
  let t=document.getElementById('toast');
  if(!t){t=document.createElement('div');t.id='toast';t.setAttribute('role','status');t.setAttribute('aria-live','polite');document.body.appendChild(t)}
@@ -1633,9 +1634,10 @@ function roleServiceName(role){
 function visibleServiceMembers(name){
  return canSeeService(name)?db.members.filter(x=>x.services.includes(name)):[];
 }
-function nav(screen,params){stack.push(Object.assign({screen:screen},params||{}));render()}
-function back(){if(stack.length>1)stack.pop();render()}
+function nav(screen,params){hideToast();stack.push(Object.assign({screen:screen},params||{}));render()}
+function back(){hideToast();if(stack.length>1)stack.pop();render()}
 function goTab(screen){
+ hideToast();
  stack=[{screen:screen}];
  syncFromRemote(); // أحدث بيانات عند فتح كل قسم، لا انتظار الدورة
  if(screen==='notifications')markNotifsSeen();

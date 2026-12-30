@@ -80,13 +80,13 @@ button:disabled{opacity:.55;cursor:wait}
 @media(max-width:420px){.headerLogo{width:68px;height:68px}.authLogo{width:150px;height:150px}}
 
 /* المظهر واللوحات */
-:root{--bg:#f6f3ea;--card:#ffffff;--ink:#16233a;--muted:#5b6577;--line:#e3ddcf;--brand:#0b2440;--brand-ink:#ffffff;--brand-muted:#c9d4e6;--accent:#e8b93c;--accent-ink:#0b2440;--input:#ffffff;--link:#0b2440;--focus:var(--accent);--page-gradient:var(--bg);--card-gradient:var(--card);--brand-gradient:var(--brand);--accent-gradient:var(--accent);--accent-shadow:none}
+:root{--bg:#f6f3ea;--card:#ffffff;--ink:#16233a;--muted:#5b6577;--line:#e3ddcf;--brand:#0b2440;--brand-ink:#ffffff;--brand-muted:#c9d4e6;--accent:#e8b93c;--accent-ink:#0b2440;--input:#ffffff;--link:#0b2440;--focus:var(--accent);--page-gradient:var(--bg);--card-gradient:var(--card);--brand-gradient:var(--brand);--accent-gradient:var(--accent);--accent-shadow:none;color-scheme:light}
 html[data-palette="olive"]{--brand:#3d4a1f;--accent:#d9b84a;--accent-ink:#2c3515}
 html[data-palette="burgundy"]{--brand:#5c1a24;--accent:#e0aa5e;--accent-ink:#3d0f16}
 html[data-palette="teal"]{--brand:#0d4f4a;--accent:#f2c14e;--accent-ink:#07332f}
 html[data-palette="plum"]{--brand:#3d2358;--accent:#e6b84c;--accent-ink:#28153d}
 html[data-palette="slate"]{--brand:#334155;--accent:#f0b429;--accent-ink:#1e293b}
-html[data-theme="dark"]{--bg:#10151f;--card:#1a2233;--ink:#eef2f8;--muted:#a7b2c4;--line:#2c3850;--input:#121a29}
+html[data-theme="dark"]{color-scheme:dark;--bg:#10151f;--card:#1a2233;--ink:#eef2f8;--muted:#a7b2c4;--line:#2c3850;--input:#121a29}
 html[data-theme="dark"][data-palette="navy"]{--brand:#081a30}
 html[data-theme="dark"][data-palette="olive"]{--brand:#232d10}
 html[data-theme="dark"][data-palette="burgundy"]{--brand:#380e16}
@@ -163,3 +163,4 @@ html[data-theme="dark"] .appUpdate-error{color:#ffb4ab!important}
 .keyWarning{border:2px solid var(--danger,#b3261e);background:var(--highlight,#fff3cd)}
 .keyWarning b{color:var(--danger,#b3261e)}
 .pushSteps{display:block;margin-top:6px;font-size:15px;line-height:1.7}
+.auth .versionStamp{color:var(--link)}

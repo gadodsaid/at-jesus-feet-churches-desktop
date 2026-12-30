@@ -5,13 +5,13 @@ const SESSION_KEY='at-jesus-feet-churches-session'; // جلسة الراعي/ا�
 const THEME_KEY='at-jesus-feet-churches-theme';
 const FOUNDER_NAME='صموئيل سمعان';
 const FOUNDER_PHONE='+963938092717';
-const APP_VERSION=7; // بصمة الإصدار الظاهرة «الإصدار ٧» بقرار المستخدم في 2026-12-30: أي تحديث لتطبيقات الكنائس يأخذ الرقم ٢ ويزداد مع كل تحديث
+const APP_VERSION=8; // بصمة الإصدار الظاهرة «الإصدار ٨» بقرار المستخدم في 2026-12-30: أي تحديث لتطبيقات الكنائس يأخذ الرقم ٢ ويزداد مع كل تحديث
 const APP_MARK='نحو خدمة أفضل · فكرة Samuel Samaan';
 function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}<br>طلب التطبيق يتم من الأخ صموئيل سمعان</footer>`}
 
 /* ---------- تحديث التطبيق إلى أحدث إصدار ---------- */
-const APP_BUILD=17; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر. بصمة الإصدار الظاهرة «الإصدار ٧»
+const APP_BUILD=18; // رقم البناء الداخلي: يجب أن يطابق ?v= في index.html ونسخة عامل الخدمة، ويُرفع مع كل نشر. بصمة الإصدار الظاهرة «الإصدار ٨»
 const APP_UPDATE_PENDING_KEY='at-jesus-feet-churches-pending-update';
 let appUpdateState={phase:'idle',message:'اضغط الزر للتحقق من وجود تحديث جديد.',remoteBuild:null,remoteStamp:'',checkedAt:null,justUpdated:false};
 let appUpdatePromise=null;
@@ -2324,19 +2324,16 @@ function scheduleHTML(){
  </div>`).join('')}`;
 }
 function notifTargetOptions(name,selected){
- // قائمة ظاهرة مباشرة لا منسدلة: المنسدلة كانت تتجمد على بيانات قديمة لأن
- // المزامنة لا تعيد الرسم أثناء تركيزها، والأعضاء كانوا بعد كل الخدمات.
- const people=(db.members||[]).filter(x=>x&&x.id).slice().sort((a,b)=>((b.joinedAt?1:0)-(a.joinedAt?1:0))||String(a.name||'').localeCompare(String(b.name||''),'ar'));
+ // قسم الإشعارات للإرسال للخدمات فقط؛ الإرسال لعضو من قسم الأعضاء.
  const opt=(val,label)=>`<label class="targetOpt"><input type="radio" name="${esc(name)}" value="${esc(val)}" ${selected===val?'checked':''}><span>${label}</span></label>`;
- return `<div class="targetList" role="radiogroup" aria-label="إلى من يُرسل الإشعار">`
-  +opt('الكل','الكل')
-  +(people.length?people.map(x=>opt('person:'+x.id,'خاص: '+esc(x.name||x.code||'عضو')+' ('+(x.role==='pastor'?'راعٍ':'عضو')+(x.joinedAt?' · منضم ✓':' · لم ينضم بعد')+')')).join(''):'<p class="note">لا أعضاء مسجّلين بعد — أضفهم من شاشة الأعضاء</p>')
+ const sel=servicesList().includes(selected)?selected:servicesList()[0];
+ return `<div class="targetList" role="radiogroup" aria-label="إلى أي خدمة يُرسل الإشعار">`
   +servicesList().map(sv=>opt(sv,'خدمة: '+esc(sv))).join('')
-  +`</div>`;
+  +`</div><p class="note">للإرسال لعضو محدد: من قسم الأعضاء اضغط «إرسال إشعار» بجانب اسمه.</p>`;
 }
 function notifTargetValue(name){
  const el=document.querySelector('input[name="'+name+'"]:checked');
- return el?el.value:'الكل';
+ return el?el.value:servicesList()[0];
 }
 function notifTargetLabel(n){
  if(n.targetPersonId)return 'خاص: '+(memberName(n.targetPersonId)||'شخص لم يعد مسجّلًا');
@@ -2428,8 +2425,8 @@ function notificationsHTML(){
  return `<h2>الإشعارات</h2>
  ${pastorKeyWarningHTML()}
  ${isPastor()?`<div class="card"><h3>إرسال إشعار</h3>
- <div class="targetField"><span class="targetLabel">إلى</span>${notifTargetOptions('nTarget','الكل')}</div>
- <p class="note">الإشعار لشخص محدد خاص: لا يراه إلا أنت وذلك الشخص، وردّه يظهر لك فقط.</p>
+ <div class="targetField"><span class="targetLabel">إلى</span>${notifTargetOptions('nTarget',servicesList()[0])}</div>
+ <p class="note">هنا الإرسال للخدمات فقط. للإرسال لعضو محدد، من قسم الأعضاء اضغط «إرسال إشعار» بجانب اسمه، وردّه يظهر لك فقط.</p>
  <label>النص<textarea id="nText" rows="3" maxlength="500"></textarea></label>
  ${pushKeySetupHTML('notif',true)}
  <p class="err" id="notifErr" role="alert"></p><button class="primary" id="sendNotif">إرسال الإشعار</button>
@@ -2510,6 +2507,7 @@ function bindMemberInvite(){
  if(close)close.onclick=()=>{pendingMemberInvite=null;render();toast('أُغلقت رسالة الدعوة نهائيًا؛ رمز العضو لا يظهر بعد الآن.')};
 }
 function searchBoxHTML(){return `<label>بحث بالاسم<input id="searchInput" placeholder="اكتب اسم العضو…" autocomplete="off"></label>`}
+let notifyMemberId=null;
 function membersHTML(){
  return `<h2>الأعضاء (${db.members.length})</h2>${memberInviteHTML()}<p class="note"><span class="presence online"><span class="dot"></span>متصل الآن: ${onlineCount()}</span></p>
  ${db.pastor?`<div class="card"><div class="row"><b>${esc(db.pastor.name)}</b><span class="badge gold">الصفة: راعٍ</span></div><div class="sub">${presenceHTML(db.pastor)}</div><div class="sub">رقم التعريف: ${esc(db.pastor.code)}</div></div>`:''}
@@ -2519,7 +2517,7 @@ function membersHTML(){
  <div class="sub">${presenceHTML(x)}</div>
  <div class="sub">رقم التعريف: ${esc(x.code)} · الرمز: لا يظهر بعد تعيينه</div>
  <div class="sub">الخدمات: ${x.services.length?x.services.map(esc).join('، '):'—'}</div>
- <div class="row"><button class="small" data-invite="${x.id}">دعوة برمز جديد</button><button class="small" data-edit="${x.id}">تعديل</button><button class="danger small" data-del="${x.id}" aria-label="حذف ${esc(x.name)}">حذف</button></div></div>`).join('')||'<p class="empty">لا أعضاء بعد.</p>'}`;
+ <div class="row"><button class="small" data-notify-member="${x.id}">إرسال إشعار</button><button class="small" data-invite="${x.id}">دعوة برمز جديد</button><button class="small" data-edit="${x.id}">تعديل</button><button class="danger small" data-del="${x.id}" aria-label="حذف ${esc(x.name)}">حذف</button></div>${notifyMemberId===x.id?`<div class="replyBox"><input id="notifyText-${esc(x.id)}" maxlength="500" placeholder="نص الإشعار إلى ${esc(x.name)}…"><button class="small primary" data-send-member-notif="${esc(x.id)}">إرسال</button><button class="small" data-cancel-member-notif="1">إلغاء</button></div><p class="note">إشعار خاص لا يراه إلا أنت و${esc(x.name)}، ويقدر يردّ عليه وردّه يظهر لك فقط.</p>`:' '}</div>`).join('')||'<p class="empty">لا أعضاء بعد.</p>'}`;
 }
 function memberFormHTML(id){
  const x=id?db.members.find(m=>m.id===id):null;
@@ -2786,6 +2784,23 @@ function bind(cur){
   const dutyRelay=await notifyPastorOfMemberAction(dutyReq);
   if(!dutyRelay.ok)toast('حُفظ ردّك، وإشعار الراعي الفوري منتظر وسيُعاد تلقائيًا'+(dutyRelay.notDeployed?' بعد نشر الوسيط الخادمي':'')+'.','warn');
   render(true);
+ }));
+ document.querySelectorAll('[data-notify-member]').forEach(el=>el.onclick=()=>{notifyMemberId=el.dataset.notifyMember;render(true);const i=document.getElementById('notifyText-'+notifyMemberId);if(i)i.focus()});
+ document.querySelectorAll('[data-cancel-member-notif]').forEach(el=>el.onclick=()=>{notifyMemberId=null;render(true)});
+ document.querySelectorAll('[data-send-member-notif]').forEach(el=>el.onclick=()=>guard('sendMemberNotif'+el.dataset.sendMemberNotif,el,async()=>{
+  const input=document.getElementById('notifyText-'+el.dataset.sendMemberNotif);
+  const text=input?input.value.trim():'';
+  if(!text){toast('اكتب نص الإشعار أولًا.','err');if(input)input.focus();return}
+  await syncFromRemote();
+  const person=db.members.find(x=>x.id===el.dataset.sendMemberNotif);
+  if(!person){toast('هذا العضو لم يعد موجودًا.','err');notifyMemberId=null;render(true);return}
+  const nowN=nowISO();const notifId=uid();
+  db.notifications.push({id:notifId,target:'شخص محدد',targetPersonId:person.id,text:text,at:nowN,_u:nowN,replies:[]});
+  notifyMemberId=null;
+  await saveAndReport(el,'تم إرسال الإشعار إلى '+person.name+' بنجاح.');
+  const pushRes=await deliverPush(notifId,'person:'+person.id,text,person.code,'للشخص المحدد');
+  toast(lastPushResult.text,pushRes.ok?'ok':'warn');
+  render();
  }));
  const send=document.getElementById('sendNotif');
  if(send)send.onclick=()=>guard('sendNotif',send,async()=>{

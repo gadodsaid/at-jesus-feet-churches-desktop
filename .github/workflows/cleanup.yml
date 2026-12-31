@@ -1,0 +1,32 @@
+name: cleanup-landing
+'on':
+  push:
+    paths:
+      - '.github/workflows/cleanup.yml'
+permissions:
+  contents: write
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Keep landing only
+        run: |
+          find . -mindepth 1 -maxdepth 1 ! -name index.html ! -name .git -exec rm -rf {} +
+          cat > sw.js <<'SW'
+          self.addEventListener('install', () => self.skipWaiting());
+          self.addEventListener('activate', (event) => {
+            event.waitUntil((async () => {
+              const keys = await caches.keys();
+              await Promise.all(keys.map((k) => caches.delete(k)));
+              await self.registration.unregister();
+              const clients = await self.clients.matchAll({ type: 'window' });
+              clients.forEach((c) => c.navigate(c.url));
+            })());
+          });
+          SW
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m 'Landing only with self-unregistering sw.js'
+          git push

@@ -121,8 +121,8 @@
   }).catch(function () {});
   if (slug) call({ action: "meta", slug: slug }).then(function (res) {
     if (res && res.ok && res.meta) {
-      document.getElementById("churchLine").innerHTML =
-        "هذا الرابط خاص بـ" + res.meta.churchName + " فقط.<br>سجّل الدخول برقم تعريفك ورمزك، ثم نزّل أحدث إصدار بضغطة واحدة.";
+      document.getElementById("churchLine").textContent =
+        "هذا الرابط خاص بـ" + res.meta.churchName + " فقط. سجّل الدخول برقم تعريفك ورمزك، ثم نزّل أحدث إصدار بضغطة واحدة.";
       document.getElementById("churchCode").value = res.meta.churchCode || "";
     }
   }).catch(function () {});
@@ -148,7 +148,7 @@
     });
   }
   (function () {
-    var m = /#setup=([A-Za-z0-9_-]+)/.exec(location.hash || "");
+    var m = /#setup=([A-Za-z0-9_-]+)/.exec(location.hash || "") || /[?&]setup=([A-Za-z0-9_-]+)/.exec(location.search || "");
     if (!m) return;
     try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
     startSetup(m[1]);
